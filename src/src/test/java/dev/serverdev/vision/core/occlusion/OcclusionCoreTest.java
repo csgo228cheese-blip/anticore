@@ -1,0 +1,48 @@
+package dev.serverdev.vision.core.occlusion;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class OcclusionCoreTest {
+    private static OcclusionSource emptySource() {
+        Map<Long, SectionMask> sections = new HashMap<>();
+        return (sx, sy, sz) -> sections.getOrDefault(key(sx, sy, sz), SectionMask.EMPTY);
+    }
+
+    private static long key(int x, int y, int z) {
+        return (((long) x) << 42) ^ (((long) z) << 21) ^ (y & 0x1FFFFF);
+    }
+
+    @Test
+    void emptySourceHasLineOfSight() {
+        OcclusionSource source = emptySource();
+        assertTrue(RayCaster.isClear(source, 0.5, 0.5, 0.5, 8.5, 0.5, 0.5));
+        assertEquals(-1.0, RayCaster.trace(source, 0.5, 0.5, 0.5, 8.5, 0.5, 0.5));
+    }
+
+    @Test
+    void fullCubeBlocksTheRay() {
+        long[] bits = new long[64];
+        bits[SectionMask.index(3, 0, 0) >>> 6] |= 1L << (SectionMask.index(3, 0, 0) & 63);
+        SectionMask mask = new SectionMask(bits, null, null);
+        OcclusionSource source = (sx, sy, sz) -> (sx == 0 && sy == 0 && sz == 0) ? mask : SectionMask.EMPTY;
+        assertFalse(RayCaster.isClear(source, 0.5, 0.5, 0.5, 8.5, 0.5, 0.5));
+        assertTrue(RayCaster.trace(source, 0.5, 0.5, 0.5, 8.5, 0.5, 0.5) >= 0.0);
+    }
+
+    @Test
+    void lineOfSightTesterFindsPartialBoxGap() {
+        SectionMask mask = new SectionMask(new long[64], new int[]{SectionMask.index(4, 0, 0)},
+                new VoxelBox[][]{{new VoxelBox(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)}});
+        OcclusionSource source = (sx, sy, sz) -> (sx == 0 && sy == 0 && sz == 0) ? mask : SectionMask.EMPTY;
+        assertTrue(LineOfSightTester.anySampleClear(source, 0.5, 0.5, 0.5, 0.4, 0.4, 0.4, 0.6, 0.6, 0.6) > 0);
+        assertTrue(LineOfSightTester.isPointOccluded(source, 4.5, 0.25, 0.5));
+        assertFalse(LineOfSightTester.isPointOccluded(source, 4.5, 0.75, 0.5));
+    }
+}
