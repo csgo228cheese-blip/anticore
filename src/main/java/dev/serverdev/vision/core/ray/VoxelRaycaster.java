@@ -24,6 +24,22 @@ public final class VoxelRaycaster {
      */
     public static void trace(WorldData world, double ox, double oy, double oz,
                              double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxels(world, ox, oy, oz, dx, dy, dz, maxDist,
+                (x, y, z, flags) -> visitor.visit(x, y, z, flags) && (flags & BlockFlags.OCCLUDING) == 0);
+    }
+
+    /**
+     * Traverses the voxels along a ray without stopping at occluding blocks.
+     * The starting voxel is visited first; the traversal ends when the visitor
+     * returns {@code false} or when {@code maxDist} is exceeded.
+     *
+     * <p>Callers that only need the classic "stop at the first occluder"
+     * behaviour must use {@link #trace(WorldData, double, double, double, double,
+     * double, double, double, Visitor)}. This method exists for visibility
+     * backfill, which needs to walk a few voxels past the first hit.</p>
+     */
+    public static void traceVoxels(WorldData world, double ox, double oy, double oz,
+                                   double dx, double dy, double dz, double maxDist, Visitor visitor) {
         double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len == 0.0) {
             return;
@@ -49,7 +65,7 @@ public final class VoxelRaycaster {
         double tMaxZ = dz > 0 ? (z + 1 - oz) / dz : (dz < 0 ? (z - oz) / dz : Double.POSITIVE_INFINITY);
 
         int flags = world.flags(x, y, z);
-        if (!visitor.visit(x, y, z, flags) || (flags & BlockFlags.OCCLUDING) != 0) {
+        if (!visitor.visit(x, y, z, flags)) {
             return;
         }
         double t = 0.0;
@@ -88,7 +104,7 @@ public final class VoxelRaycaster {
                 tMaxZ += tDeltaZ;
             }
             flags = world.flags(x, y, z);
-            if (!visitor.visit(x, y, z, flags) || (flags & BlockFlags.OCCLUDING) != 0) {
+            if (!visitor.visit(x, y, z, flags)) {
                 return;
             }
         }

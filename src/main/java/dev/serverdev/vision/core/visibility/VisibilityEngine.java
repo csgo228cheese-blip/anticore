@@ -62,6 +62,10 @@ public final class VisibilityEngine {
         double[] dirs = directions;
         double radius = settings.revealRadius();
         int count = settings.rayCount();
+        int backfillDepth = settings.backfillDepth();
+        // Backfill voxels are collected separately and merged after dilation so that the
+        // 1-voxel widening pass cannot grow the "3 blocks behind the wall" buffer further.
+        Map<Long, long[]> backfill = backfillDepth > 0 ? new HashMap<>(32) : null;
         for (int i = 0; i < count; i++) {
             if ((i & 63) == 0 && deadlineNanos != 0L && System.nanoTime() > deadlineNanos) {
                 break;
@@ -69,16 +73,51 @@ public final class VisibilityEngine {
             double dx = dirs[i * 3];
             double dy = dirs[i * 3 + 1];
             double dz = dirs[i * 3 + 2];
-            VoxelRaycaster.trace(world, eyeX, eyeY, eyeZ, dx, dy, dz, radius, (x, y, z, flags) -> {
-                // Every voxel the ray passes through is part of the visible
-                // volume: air/media must stay real, otherwise a tunnel would
-                // end in a wall a few blocks away from the player.
-                mark(masks, x, y, z);
-                return true;
-            });
+            if (backfill == null) {
+                VoxelRaycaster.trace(world, eyeX, eyeY, eyeZ, dx, dy, dz, radius, (x, y, z, flags) -> {
+                    // Every voxel the ray passes through is part of the visible
+                    // volume: air/media must stay real, otherwise a tunnel would
+                    // end in a wall a few blocks away from the player.
+                    mark(masks, x, y, z);
+                    return true;
+                });
+            } else {
+                boolean[] hit = new boolean[1];
+                int[] remaining = {backfillDepth};
+                VoxelRaycaster.traceVoxels(world, eyeX, eyeY, eyeZ, dx, dy, dz, radius, (x, y, z, flags) -> {
+                    if (!hit[0]) {
+                        mark(masks, x, y, z);
+                        if ((flags & BlockFlags.OCCLUDING) != 0) {
+                            hit[0] = true;
+                            if (remaining[0] <= 0) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
+                    // Mining safety buffer: keep the next `backfillDepth` voxels along
+                    // this ray real so digging into a visible wall reveals real terrain
+                    // instead of the replacer material.
+                    mark(backfill, x, y, z);
+                    return --remaining[0] > 0;
+                });
+            }
         }
         long t2 = System.nanoTime();
         dilateVisibleVolume(world, masks, eyeX, eyeY, eyeZ, radius, deadlineNanos);
+        if (backfill != null) {
+            for (Map.Entry<Long, long[]> entry : backfill.entrySet()) {
+                long[] extra = entry.getValue();
+                long[] existing = masks.get(entry.getKey());
+                if (existing == null) {
+                    masks.put(entry.getKey(), extra);
+                } else {
+                    for (int w = 0; w < 64; w++) {
+                        existing[w] |= extra[w];
+                    }
+                }
+            }
+        }
         long t3 = System.nanoTime();
         lastTiming = String.format("near=%.2fms rays=%.2fms dilate=%.2fms sections=%d",
                 (t1 - t0) / 1e6, (t2 - t1) / 1e6, (t3 - t2) / 1e6, masks.size());

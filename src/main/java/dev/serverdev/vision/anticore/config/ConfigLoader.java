@@ -27,7 +27,8 @@ public final class ConfigLoader {
                 clamp(yaml.getDouble("visibility.reveal-radius", 40.0), 8.0, 128.0, logger, "visibility.reveal-radius"),
                 clamp(yaml.getDouble("visibility.near-radius", 6.0), 1.0, 32.0, logger, "visibility.near-radius"),
                 clamp(yaml.getDouble("visibility.dilation-radius", 16.0), 1.0, 64.0, logger, "visibility.dilation-radius"),
-                clamp(yaml.getInt("visibility.ray-count", 512), 16, 4096, logger, "visibility.ray-count")
+                clamp(yaml.getInt("visibility.ray-count", 512), 16, 4096, logger, "visibility.ray-count"),
+                clamp(yaml.getInt("visibility.backfill-depth", 3), 0, 8, logger, "visibility.backfill-depth")
         );
 
         int workers = clamp(yaml.getInt("visibility.worker-threads", 2), 0, 8, logger, "visibility.worker-threads");

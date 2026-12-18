@@ -21,6 +21,14 @@ ray caster, the terrain cache or the resend scheduler.
 * **Visibility** — per player, a small flood fill keeps the player's own tunnel walkable and a Fibonacci
   ray fan (default 512 directions, radius 40) marks every voxel a line of sight actually reaches. A
   one-voxel dilation near the eye widens thin ray paths to the tunnel cross-section.
+* **Mining backfill** — after a ray hits the first visible block, `visibility.backfill-depth` voxels
+  behind it along the same ray are kept real too (default 3). In a mine the client therefore sees the
+  blocks it can see plus 3 blocks behind every visible wall; digging into a wall reveals real terrain
+  instead of the replacer material. Anyone who free-cams sees the tunnel plus that 3-block shell, not
+  the cave system behind it.
+* **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
+  `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
+  would otherwise leave stale replacer blocks in front of the player.
 * **Look-ahead** — when the player moves, a smaller ray fan is cast from the extrapolated position so
   the tunnel ahead is revealed and chunks are resent before the player arrives.
 * **Persistence** — sections a player has already seen stay revealed for a configurable number of update
@@ -46,7 +54,7 @@ ray caster, the terrain cache or the resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.0.2.jar`.
+The plugin is written to `target/AntiCore-1.1.0.jar`.
 
 ```bash
 mvn test
@@ -55,12 +63,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.0.jar` in `plugins/`.
-2. Put `AntiCore-1.0.2.jar` in `plugins/`.
+2. Put `AntiCore-1.1.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiOre) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.0.2`).
+`com.github.csgo228cheese-blip:anticore:1.1.0`).
 
 ## Configuration
 
@@ -73,6 +81,7 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.near-radius` | `6` | Flood-fill radius around the eye |
 | `visibility.dilation-radius` | `16` | Radius in which sampled air is widened by one voxel |
 | `visibility.ray-count` | `512` | Spherical ray directions per update |
+| `visibility.backfill-depth` | `3` | Real blocks kept behind the first visible block along each ray (0 = exact line of sight) |
 | `visibility.update-interval-ticks` | `4` | Minimum interval between recomputations |
 | `visibility.movement-threshold` | `2.0` | Movement in blocks needed to trigger a recomputation |
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
@@ -83,7 +92,7 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.look-ahead.max-blocks` | `16` | Extrapolation distance cap |
 | `visibility.look-ahead.ray-count` | `128` | Rays for the look-ahead fan |
 | `resend.max-chunks-per-tick` | `8` | Global resend budget |
-| `resend.min-changed-blocks` | `24` | Minimum changed blocks before a chunk is resent |
+| `resend.min-changed-blocks` | `24` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
 | `resend.max-chunks-per-update` | `1024` | Maximum chunks queued from one update |
 | `worlds.<name>` | `true` | Per-world switch |
 | `debug` | `false` | Verbose per-chunk/resend logging |

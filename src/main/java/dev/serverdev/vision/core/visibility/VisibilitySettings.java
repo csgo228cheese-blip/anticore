@@ -10,9 +10,14 @@ package dev.serverdev.vision.core.visibility;
  *                       one voxel, widening thin ray paths to the tunnel
  *                       cross-section
  * @param rayCount       number of spherical directions sampled per update
+ * @param backfillDepth  number of voxels behind the first occluding block along
+ *                       each ray that are also kept real (0 disables the backfill).
+ *                       This is the mining safety buffer: the block a player is
+ *                       about to dig into is already real terrain instead of the
+ *                       replacer material.
  */
 public record VisibilitySettings(double revealRadius, double nearRadius, double dilationRadius,
-                                 int rayCount) {
+                                 int rayCount, int backfillDepth) {
     public VisibilitySettings {
         if (revealRadius < 8.0) {
             revealRadius = 8.0;
@@ -28,6 +33,12 @@ public record VisibilitySettings(double revealRadius, double nearRadius, double 
         }
         if (rayCount < 16) {
             rayCount = 16;
+        }
+        if (backfillDepth < 0) {
+            backfillDepth = 0;
+        }
+        if (backfillDepth > 8) {
+            backfillDepth = 8;
         }
     }
 }

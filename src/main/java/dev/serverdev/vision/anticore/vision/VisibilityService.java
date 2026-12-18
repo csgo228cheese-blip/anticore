@@ -48,6 +48,8 @@ public final class VisibilityService {
     private static final class RuntimeState {
         final VisibilityBuffer buffer = new VisibilityBuffer();
         final Set<Long> pendingResends = new HashSet<>();
+        /** Chunks touched by a real block edit; always resent even if the diff is below min-changed-blocks. */
+        final Set<Long> forcedResends = new HashSet<>();
         long lastComputeTick = Long.MIN_VALUE / 2;
         final Map<Long, Long> sentChunks = new ConcurrentHashMap<>();
         double eyeX;
@@ -124,7 +126,7 @@ public final class VisibilityService {
         PluginConfig.LookAhead lookAhead = config.lookAhead();
         this.lookAheadEngine = lookAhead.enabled()
                 ? new VisibilityEngine(new VisibilitySettings(visibility.revealRadius(), visibility.nearRadius(),
-                visibility.dilationRadius(), lookAhead.rayCount()))
+                visibility.dilationRadius(), lookAhead.rayCount(), visibility.backfillDepth()))
                 : null;
     }
 
@@ -165,6 +167,7 @@ public final class VisibilityService {
         runtime.buffer.clear();
         runtime.previous = Map.of();
         runtime.pendingResends.clear();
+        runtime.forcedResends.clear();
         runtime.sentChunks.clear();
         runtime.dirty = true;
         runtime.lastComputeTick = Long.MIN_VALUE / 2;
@@ -216,6 +219,30 @@ public final class VisibilityService {
                 double dz = eye.getZ() - (block.z() + 0.5);
                 if (dx * dx + dy * dy + dz * dz <= radiusSq) {
                     markDirty(player);
+                    RuntimeState runtime = runtimes.get(player.getUniqueId());
+                    if (runtime != null) {
+                        // A real block edit (typically the player digging) moves the visibility
+                        // boundary by only a few blocks - far below min-changed-blocks. Force a
+                        // resend of the touched chunk(s) so the mining backfill stays real and
+                        // digging never runs into stale replacer material.
+                        int cx = block.x() >> 4;
+                        int cz = block.z() >> 4;
+                        runtime.forcedResends.add(WorldData.chunkKey(cx, cz));
+                        int margin = Math.max(1, config.visibility().backfillDepth());
+                        int lx = block.x() & 15;
+                        int lz = block.z() & 15;
+                        int minDx = lx < margin ? -1 : 0;
+                        int maxDx = lx > 15 - margin ? 1 : 0;
+                        int minDz = lz < margin ? -1 : 0;
+                        int maxDz = lz > 15 - margin ? 1 : 0;
+                        for (int ox = minDx; ox <= maxDx; ox++) {
+                            for (int oz = minDz; oz <= maxDz; oz++) {
+                                if (ox != 0 || oz != 0) {
+                                    runtime.forcedResends.add(WorldData.chunkKey(cx + ox, cz + oz));
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -450,6 +477,10 @@ public final class VisibilityService {
             if (!current.containsKey(key) && bitCount(previous.get(key)) >= minChanged) {
                 changedChunks.add(chunkKeyOfSection(key));
             }
+        }
+        if (!runtime.forcedResends.isEmpty()) {
+            changedChunks.addAll(runtime.forcedResends);
+            runtime.forcedResends.clear();
         }
         if (changedChunks.isEmpty()) {
             return;

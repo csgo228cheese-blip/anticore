@@ -17,6 +17,12 @@ visibility:
   dilation-radius: 16
   # Number of spherical directions sampled per update.
   ray-count: 512
+  # Mining safety buffer. After a ray hits the first visible block, this many
+  # voxels behind it along the same ray are also kept real. 3 means the player
+  # sees only the blocks in line of sight plus 3 blocks behind every visible
+  # surface, so digging into a wall reveals real terrain instead of replacer
+  # material. 0 disables the backfill (exact line of sight only).
+  backfill-depth: 3
   # How often a player's visibility is recomputed.
   update-interval-ticks: 4
   # Moving less than this keeps the previous visibility snapshot.
@@ -52,6 +58,8 @@ resend:
   max-chunks-per-tick: 8
   # Do not resend a chunk when fewer than this many blocks changed visibility.
   # Filters micro-movement jitter; a real tunnel reveal changes far more.
+  # Direct block edits (digging/placing) bypass this threshold for the touched chunk(s),
+  # so the mining backfill (visibility.backfill-depth) always reaches the client immediately.
   min-changed-blocks: 24
   # Maximum number of changed chunks queued from one visibility update.
   max-chunks-per-update: 1024

@@ -44,11 +44,13 @@ class VisibilityCoreTest {
 
     @Test
     void settingsClampUnsafeValues() {
-        VisibilitySettings settings = new VisibilitySettings(1.0, 0.0, 100.0, 1);
+        VisibilitySettings settings = new VisibilitySettings(1.0, 0.0, 100.0, 1, -4);
         assertEquals(8.0, settings.revealRadius());
         assertEquals(1.0, settings.nearRadius());
         assertEquals(8.0, settings.dilationRadius());
         assertEquals(16, settings.rayCount());
+        assertEquals(0, settings.backfillDepth());
+        assertEquals(8, new VisibilitySettings(40, 6, 16, 512, 99).backfillDepth());
     }
 
     @Test
