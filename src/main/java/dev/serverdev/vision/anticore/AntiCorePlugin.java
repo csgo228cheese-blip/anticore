@@ -37,7 +37,8 @@ public final class AntiCorePlugin extends JavaPlugin {
     private PluginConfig config;
     private Messages messages;
     private WorldCache worlds;
-    private LayerRegistry layers;
+    // Layers are owned by consumer plugins and must survive /anticore reload.
+    private final LayerRegistry layers = new LayerRegistry();
     private VisibilityService visibility;
     private AntiCoreApiImpl api;
     private ClientVersion clientVersion;
@@ -74,7 +75,6 @@ public final class AntiCorePlugin extends JavaPlugin {
         debug = config.debug();
         clientVersion = PacketEvents.getAPI().getServerManager().getVersion().toClientVersion();
         worlds = new WorldCache(clientVersion);
-        layers = new LayerRegistry();
         visibility = new VisibilityService(this, worlds, layers, config);
         api = new AntiCoreApiImpl(this, worlds, visibility, layers);
 
@@ -125,9 +125,6 @@ public final class AntiCorePlugin extends JavaPlugin {
             getServer().getServicesManager().unregister(AntiCoreApi.class, api);
             getServer().getServicesManager().unregister(VisionService.class, api);
             api = null;
-        }
-        if (layers != null) {
-            layers = null;
         }
         chunkListener = null;
     }
