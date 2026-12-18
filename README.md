@@ -12,6 +12,7 @@ ray caster, the terrain cache or the resend scheduler.
 | **AntiFreecam** | Terrain policy: which blocks below the surface band are hidden and with what fill |
 | **AntiESP** | Entity visibility (packet-level hiding, ray-traced line of sight) |
 | **AntiOre** | Ore hiding: replaces unseen ores with surrounding rock |
+| [AntiBaritone](https://github.com/csgo228cheese-blip/AntiBaritone) | Baritone and pathfinding-automation detection (standalone; shares only PacketEvents) |
 
 ## How it works
 
