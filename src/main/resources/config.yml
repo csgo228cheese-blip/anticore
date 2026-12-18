@@ -1,0 +1,66 @@
+# AntiCore configuration
+# config-version is managed by the plugin. Do not change it manually.
+config-version: 1
+
+# Master switch for terrain caching and visibility computation.
+# When false, no packet is modified and no consumer receives visibility data.
+enabled: true
+
+# Visibility ray tracing shared by AntiFreecam, AntiESP and AntiOre.
+visibility:
+  # Maximum distance, in blocks, that a ray may reveal.
+  reveal-radius: 40
+  # Radius of the flood fill that keeps the player's own tunnel walkable.
+  near-radius: 6
+  # Radius around the eye where sampled air is expanded by one voxel in every
+  # direction. This widens thin ray paths to the tunnel cross-section.
+  dilation-radius: 16
+  # Number of spherical directions sampled per update.
+  ray-count: 512
+  # How often a player's visibility is recomputed.
+  update-interval-ticks: 4
+  # Moving less than this keeps the previous visibility snapshot.
+  movement-threshold: 2.0
+  # Soft per-tick budget for visibility work on the main thread.
+  # Worker threads do the expensive part asynchronously; this budget only
+  # bounds scheduling and publishing.
+  max-millis-per-tick: 4
+  # Async compute workers. 0 runs everything on the main thread.
+  # Capped at availableProcessors / 2.
+  worker-threads: 2
+  # Keep sections a player has already seen for this many update cycles.
+  # Prevents pop-in and resend churn when the player looks away briefly.
+  # 0 disables persistence.
+  persistence-ticks: 20
+
+  # Pre-reveal the tunnel the player is about to enter. The look-ahead pass
+  # casts a smaller ray fan from the extrapolated position, so chunk resends
+  # and disk reads finish before the player arrives.
+  look-ahead:
+    enabled: true
+    # Extrapolation distance in ticks (20 ticks = 1 second).
+    ticks: 10
+    # Hard cap on the extrapolated distance in blocks.
+    max-blocks: 16
+    # Rays for the look-ahead fan. Lower than ray-count because it only
+    # needs to cover the movement cone.
+    ray-count: 128
+
+# Chunk resends after a visibility change.
+resend:
+  # Global maximum number of chunk resends per tick.
+  max-chunks-per-tick: 8
+  # Do not resend a chunk when fewer than this many blocks changed visibility.
+  # Filters micro-movement jitter; a real tunnel reveal changes far more.
+  min-changed-blocks: 24
+  # Maximum number of changed chunks queued from one visibility update.
+  max-chunks-per-update: 1024
+
+# Worlds where AntiCore computes visibility. Consumers still apply their own
+# per-world switches on top of this.
+worlds:
+  world: true
+  world_nether: true
+  world_the_end: true
+
+debug: false

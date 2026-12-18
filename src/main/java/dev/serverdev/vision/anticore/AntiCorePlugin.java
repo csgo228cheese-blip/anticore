@@ -1,0 +1,207 @@
+package dev.serverdev.vision.anticore;
+
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.event.PacketListener;
+import com.github.retrooper.packetevents.event.PacketListenerCommon;
+import com.github.retrooper.packetevents.event.PacketListenerPriority;
+import com.github.retrooper.packetevents.protocol.player.ClientVersion;
+import dev.serverdev.vision.anticore.api.AntiCoreApi;
+import dev.serverdev.vision.anticore.api.AntiCoreApiImpl;
+import dev.serverdev.vision.anticore.command.AntiCoreCommand;
+import dev.serverdev.vision.anticore.config.ConfigLoader;
+import dev.serverdev.vision.anticore.config.Messages;
+import dev.serverdev.vision.anticore.config.PluginConfig;
+import dev.serverdev.vision.anticore.listener.SessionListener;
+import dev.serverdev.vision.anticore.mask.LayerRegistry;
+import dev.serverdev.vision.anticore.packet.BlockPacketListener;
+import dev.serverdev.vision.anticore.packet.ChunkPacketListener;
+import dev.serverdev.vision.anticore.vision.VisibilityService;
+import dev.serverdev.vision.anticore.world.WorldCache;
+import dev.serverdev.vision.core.api.VisionService;
+import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import org.bukkit.World;
+import org.bukkit.entity.Player;
+import org.bukkit.event.HandlerList;
+import org.bukkit.plugin.ServicePriority;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.io.File;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.logging.Level;
+
+public final class AntiCorePlugin extends JavaPlugin {
+    private PluginConfig config;
+    private Messages messages;
+    private WorldCache worlds;
+    private LayerRegistry layers;
+    private VisibilityService visibility;
+    private AntiCoreApiImpl api;
+    private ClientVersion clientVersion;
+    private ScheduledTask tickTask;
+    private final List<PacketListenerCommon> packetListeners = new ArrayList<>();
+    private SessionListener sessionListener;
+    private ChunkPacketListener chunkListener;
+    private volatile boolean debug;
+
+    @Override
+    public void onEnable() {
+        saveDefaultConfig();
+        if (!new File(getDataFolder(), "messages.yml").exists()) {
+            saveResource("messages.yml", false);
+        }
+        if (PacketEvents.getAPI() == null) {
+            getLogger().severe("PacketEvents is not initialized; disabling AntiCore");
+            getServer().getPluginManager().disablePlugin(this);
+            return;
+        }
+        startRuntime();
+        getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
+                event.registrar().register("anticore", List.of("acore"), new AntiCoreCommand(this)));
+    }
+
+    @Override
+    public void onDisable() {
+        stopRuntime();
+    }
+
+    private void startRuntime() {
+        config = ConfigLoader.load(this, getLogger());
+        messages = Messages.load(this);
+        debug = config.debug();
+        clientVersion = PacketEvents.getAPI().getServerManager().getVersion().toClientVersion();
+        worlds = new WorldCache(clientVersion);
+        layers = new LayerRegistry();
+        visibility = new VisibilityService(this, worlds, layers, config);
+        api = new AntiCoreApiImpl(this, worlds, visibility, layers);
+
+        getServer().getServicesManager().register(AntiCoreApi.class, api, this, ServicePriority.Normal);
+        getServer().getServicesManager().register(VisionService.class, api, this, ServicePriority.Normal);
+        getServer().getPluginManager().registerEvents(sessionListener = new SessionListener(this), this);
+
+        chunkListener = new ChunkPacketListener(this);
+        BlockPacketListener blockListener = new BlockPacketListener(this);
+        registerPacketListener(chunkListener, PacketListenerPriority.HIGHEST);
+        registerPacketListener(blockListener, PacketListenerPriority.HIGHEST);
+
+        tickTask = getServer().getGlobalRegionScheduler().runAtFixedRate(this, task -> {
+            try {
+                visibility.tick();
+            } catch (RuntimeException ex) {
+                getLogger().log(Level.SEVERE, "Visibility tick failed", ex);
+            }
+        }, 1L, 1L);
+        getLogger().info("AntiCore enabled (workers=" + config.workerThreads()
+                + ", reveal-radius=" + config.visibility().revealRadius()
+                + ", ray-count=" + config.visibility().rayCount()
+                + ", look-ahead=" + config.lookAhead().enabled() + ")");
+    }
+
+    private void stopRuntime() {
+        if (tickTask != null) {
+            tickTask.cancel();
+            tickTask = null;
+        }
+        for (PacketListenerCommon listener : packetListeners) {
+            PacketEvents.getAPI().getEventManager().unregisterListener(listener);
+        }
+        packetListeners.clear();
+        if (sessionListener != null) {
+            HandlerList.unregisterAll(sessionListener);
+            sessionListener = null;
+        }
+        if (visibility != null) {
+            visibility.shutdown();
+            visibility = null;
+        }
+        if (worlds != null) {
+            worlds.clear();
+            worlds = null;
+        }
+        if (api != null) {
+            getServer().getServicesManager().unregister(AntiCoreApi.class, api);
+            getServer().getServicesManager().unregister(VisionService.class, api);
+            api = null;
+        }
+        if (layers != null) {
+            layers = null;
+        }
+        chunkListener = null;
+    }
+
+    private void registerPacketListener(PacketListener listener, PacketListenerPriority priority) {
+        packetListeners.add(PacketEvents.getAPI().getEventManager().registerListener(listener, priority));
+    }
+
+    public void reloadPlugin() {
+        stopRuntime();
+        startRuntime();
+        // The old cache is gone. Re-send the neighbourhood so every registered
+        // layer can rebuild its masked view with the new configuration.
+        Set<Long> chunks = new HashSet<>();
+        int radius = Math.max(2, Math.min(8, getServer().getViewDistance()));
+        for (Player player : getServer().getOnlinePlayers()) {
+            visibility.onJoin(player);
+            int cx = player.getLocation().getBlockX() >> 4;
+            int cz = player.getLocation().getBlockZ() >> 4;
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    chunks.add((((long) (cx + dx)) << 32) ^ ((cz + dz) & 0xFFFFFFFFL));
+                }
+            }
+        }
+        for (long key : chunks) {
+            int cx = (int) (key >> 32);
+            int cz = (int) key;
+            for (World world : getServer().getWorlds()) {
+                if (!world.getPlayers().isEmpty()) {
+                    world.refreshChunk(cx, cz);
+                }
+            }
+        }
+    }
+
+    public PluginConfig config() {
+        return config;
+    }
+
+    public Messages messages() {
+        return messages;
+    }
+
+    public WorldCache worlds() {
+        return worlds;
+    }
+
+    public LayerRegistry layers() {
+        return layers;
+    }
+
+    public VisibilityService visibility() {
+        return visibility;
+    }
+
+    public AntiCoreApi anticore() {
+        return api;
+    }
+
+    public ChunkPacketListener chunkListener() {
+        return chunkListener;
+    }
+
+    public ClientVersion clientVersion() {
+        return clientVersion;
+    }
+
+    public boolean debug() {
+        return debug;
+    }
+
+    public boolean toggleDebug() {
+        debug = !debug;
+        return debug;
+    }
+}
