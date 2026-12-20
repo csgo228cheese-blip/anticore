@@ -1,54 +1,67 @@
 # AntiCore
 
-Shared terrain, ray tracing and visibility core for the ServerDev anti-freecam stack on **Paper 1.21.11**.
+Shared terrain, visibility and occlusion core for the ServerDev anti-freecam stack on **Paper 1.21.0–26.4.0**.
 
 AntiCore is the single place where terrain is cached, per-player visibility is computed and chunks are
-resent. AntiFreecam, AntiESP and AntiOre plug into it as small consumers; none of them duplicates the
-ray caster, the terrain cache or the resend scheduler.
+resent. AntiFreecam, AntiESP and AntiXray plug into it as small consumers; none of them duplicates the
+terrain cache, line-of-sight visibility or resend scheduler.
 
 | Module | Responsibility |
 |---|---|
-| **AntiCore** (this plugin) | Terrain cache, voxel ray tracing, visibility snapshots, chunk mask pipeline, resend scheduler, services |
-| **AntiFreecam** | Terrain policy: which blocks below the surface band are hidden and with what fill |
-| **AntiESP** | Entity visibility (packet-level hiding, ray-traced line of sight) |
-| **AntiOre** | Ore hiding: replaces unseen ores with surrounding rock |
+| **AntiCore** (this plugin) | Terrain cache, line-of-sight visibility, visibility snapshots, chunk mask pipeline, resend scheduler, services |
+| [AntiFreecam](https://github.com/csgo228cheese-blip/AntiFreecam) | Terrain and block visibility: which blocks below the surface band are hidden and with what fill |
+| [AntiESP](https://github.com/csgo228cheese-blip/AntiESP) | Entity visibility: packet-level hiding with ray-traced line of sight |
+| [AntiXray](https://github.com/csgo228cheese-blip/AntiXray) | Ray-traced ore hiding: replaces unseen ores with surrounding rock |
 | [AntiBaritone](https://github.com/csgo228cheese-blip/AntiBaritone) | Baritone and pathfinding-automation detection (standalone; shares only PacketEvents) |
-| [AntiHide](https://github.com/csgo228cheese-blip/AntiHide) | Client mod and translation-filter detection (standalone; shares only PacketEvents) |
+| [AntiScope](https://github.com/csgo228cheese-blip/AntiScope) | Client mod detection, device ids and persistent player statistics (standalone; shares only PacketEvents) |
+| [AntiCheat](https://github.com/csgo228cheese-blip/AntiCheat) | Simulation anticheat with ServerDev detection extensions and external-check API |
 
 ## How it works
 
 * **Terrain cache** — chunk packets are captured before masking and stored as section occupancy masks
   (`WorldData` / `ChunkData` / `SectionData`). Block changes are applied in place under a per-chunk
   section lock, so visibility workers and mask layers never read a torn palette.
-* **Visibility** — per player, a small flood fill keeps the player's own tunnel walkable and a Fibonacci
-  ray fan (default 512 directions, radius 40) marks every voxel a line of sight actually reaches. A
-  one-voxel dilation near the eye widens thin ray paths to the tunnel cross-section.
-* **Mining backfill** — after a ray hits the first visible block, `visibility.backfill-depth` voxels
-  behind it along the same ray are kept real too (default 3). In a mine the client therefore sees the
-  blocks it can see plus 3 blocks behind every visible wall; digging into a wall reveals real terrain
-  instead of the replacer material. Anyone who free-cams sees the tunnel plus that 3-block shell, not
-  the cave system behind it.
+* **Visibility** - per player, the revealed volume is every cell with a clear straight line to the
+  eye. A breadth-first pass tests each neighbouring cell with a voxel DDA, so the space between any
+  sampling rays is computed instead of being sampled: the boundary follows the real cave shape with
+  no fan-shaped gaps. The eye cell is always seeded, so the block under the player's feet is never
+  replaced by fill. Solid rock, walls and caves behind them are never entered. Air above the
+  landscape surface stays in the protected surface band; a single-cell skirt is marked around
+  visible space so a corner cell never becomes a floating replacer block. Explored sections stay
+  revealed for the session, so returning through a known tunnel never pops the fill back in.
+  `visibility.ray-count` is only used to seed the pass when the eye is outside the hideable volume
+  (above the surface or inside a liquid); for an above-surface eye only downward-ish rays are cast.
+  Thin mineshaft columns are handled by a probe that crosses at most seven solid blocks: if it exits
+  into air connected to the visible air (the same mine), that local area is revealed; air behind a
+  real wall or in a sealed room stays hidden. A pass keeps its eye until it finishes, so moving does
+  not discard progress; already visible sections farther than 64 blocks are not re-walked.
+* **Landscape surface** — the surface of a column is its highest solid landscape block. Sky-exposed
+  water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
+  ground below them.
 * **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
-  would otherwise leave stale replacer blocks in front of the player.
-* **Look-ahead** — when the player moves, a smaller ray fan is cast from the extrapolated position so
-  the tunnel ahead is revealed and chunks are resent before the player arrives.
-* **Persistence** — sections a player has already seen stay revealed for a configurable number of update
-  cycles, preventing pop-in and resend churn when the player looks away briefly.
-* **Async compute** — ray casting runs on a bounded worker pool. The main thread only snapshots
-  positions, publishes finished snapshots, diffs masks and sends resends.
-* **Mask layers** — consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
-  initial chunk sends (Netty threads) and resends (main thread), so one packet is masked once by the
-  whole stack.
-* **Resends** — when a visibility snapshot changes, affected chunks are queued, sorted by distance and
-  resent within a per-tick budget. A resend is only sent after the chunk's initial column has been
-  written, so a late initial packet cannot overwrite a fresher masked column.
+  would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
+  surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
+* **Look-ahead** - optional second pass at the extrapolated position; disabled by default.
+* **Persistence** - sections stay revealed for the session by default (`persistence-ticks: -1`), so
+  returning through a known tunnel never pops the fill back in.
+* **Async compute** - line-of-sight evaluation runs on a bounded worker pool. The main thread only
+  snapshots positions, publishes finished snapshots and diffs the sections that actually changed.
+* **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
+  initial chunk sends (Netty threads) and resends (the resend thread), so one packet is masked once by
+  the whole stack.
+* **Resends** - when a visibility snapshot changes, affected chunks are queued, sorted by distance and
+  handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
+  only sent after the chunk's initial column has been written, so a late initial packet cannot
+  overwrite a fresher masked column.
 
 ## Requirements
 
-* Paper 1.21.11 (or a compatible fork)
-* Java 21
-* PacketEvents 2.15.0 (server plugin)
+* Paper 1.21.0–26.4.0 (or a compatible fork)
+* Java 21 for 1.21.x, Java 25 for 26.x
+* PacketEvents 2.15.1 (server plugin)
+
+26.4.1 is not supported until PacketEvents 2.15.2 is released. 1.20.x is not supported.
 
 ## Build
 
@@ -56,7 +69,7 @@ ray caster, the terrain cache or the resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.1.0.jar`.
+The plugin is written to `target/AntiCore-1.4.0.jar`.
 
 ```bash
 mvn test
@@ -64,13 +77,13 @@ mvn test
 
 ## Install
 
-1. Put `packetevents-spigot-2.15.0.jar` in `plugins/`.
-2. Put `AntiCore-1.1.0.jar` in `plugins/`.
-3. Add the consumer plugins (AntiFreecam, AntiESP, AntiOre) and restart.
+1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
+2. Put `AntiCore-1.4.0.jar` in `plugins/`.
+3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.1.0`).
+`com.github.csgo228cheese-blip:anticore:1.4.0`).
 
 ## Configuration
 
@@ -79,23 +92,23 @@ compile against this artifact (`provided` scope, published through JitPack as
 | Key | Default | Meaning |
 |---|---|---|
 | `enabled` | `true` | Master switch for terrain caching and visibility |
-| `visibility.reveal-radius` | `40` | Maximum ray distance in blocks |
-| `visibility.near-radius` | `6` | Flood-fill radius around the eye |
-| `visibility.dilation-radius` | `16` | Radius in which sampled air is widened by one voxel |
-| `visibility.ray-count` | `512` | Spherical ray directions per update |
-| `visibility.backfill-depth` | `3` | Real blocks kept behind the first visible block along each ray (0 = exact line of sight) |
+| `visibility.reveal-radius` | `64` | Legacy radius key; the line-of-sight pass uses the loaded view distance |
+| `visibility.ray-count` | `8192` | Seed rays used when the eye is above the surface or in a liquid |
 | `visibility.update-interval-ticks` | `4` | Minimum interval between recomputations |
-| `visibility.movement-threshold` | `2.0` | Movement in blocks needed to trigger a recomputation |
+| `visibility.movement-threshold` | `2.0` | Movement in blocks that restarts the line-of-sight pass |
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
-| `visibility.worker-threads` | `2` | Async ray-casting workers (0 = main thread, capped at cores / 2) |
-| `visibility.persistence-ticks` | `20` | How long seen sections stay revealed (0 = off) |
-| `visibility.look-ahead.enabled` | `true` | Pre-reveal the area the player is moving into |
+| `visibility.worker-threads` | `2` | Async visibility workers (0 = main thread, capped at cores / 2) |
+| `visibility.persistence-ticks` | `-1` | How long explored sections stay revealed (-1 = whole session) |
+| `visibility.look-ahead.enabled` | `false` | Optional extra pass at the extrapolated position |
 | `visibility.look-ahead.ticks` | `10` | Extrapolation in ticks |
-| `visibility.look-ahead.max-blocks` | `16` | Extrapolation distance cap |
-| `visibility.look-ahead.ray-count` | `128` | Rays for the look-ahead fan |
-| `resend.max-chunks-per-tick` | `8` | Global resend budget |
-| `resend.min-changed-blocks` | `24` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
-| `resend.max-chunks-per-update` | `1024` | Maximum chunks queued from one update |
+| `visibility.look-ahead.max-blocks` | `8` | Extrapolation distance cap |
+| `resend.max-chunks-per-tick` | `4` | Global resend budget |
+| `resend.min-changed-blocks` | `1` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
+| `resend.max-chunks-per-update` | `256` | Maximum chunks queued from one update |
+
+Legacy keys `visibility.near-radius`, `visibility.dilation-radius`, `visibility.backfill-depth` and
+`visibility.look-ahead.ray-count` are still parsed for old configs but do not change the line-of-sight
+reveal.
 | `worlds.<name>` | `true` | Per-world switch |
 | `debug` | `false` | Verbose per-chunk/resend logging |
 
@@ -146,16 +159,30 @@ public final class ExampleLayer implements ChunkMaskLayer {
 helpers for layers that replace blocks. The `VisionService` interface is also registered for external
 line-of-sight queries.
 
+## Localization and per-world
+
+`language: en_EN|ru_RU` selects `messages.yml` or `messages_ru_RU.yml`.
+`player-locale: true` follows each player's `Player#locale()` (`ru` → Russian, any other
+locale → English); console/non-player senders use `language`.
+`update-check: true` performs one asynchronous GitHub release check on startup and logs a
+warning when a newer version exists; failures are silent at FINE level.
+`worlds.<world>: false` disables AntiCore in that world. Consumer plugins add their own
+per-world options; world names are the Bukkit names used by vanilla and Multiverse-Core.
+
 ## Commands
 
-| Command | Description |
-|---|---|
-| `/anticore status` | Layers, cached chunks, compute timings, chunk mask timings, resends |
-| `/anticore reload` | Reload config, clear caches, re-send the player neighbourhood |
-| `/anticore debug` | Toggle verbose logging |
-| `/anticore check <player> <x> <y> <z>` | Show surface, flags and visibility for one block |
+| Command | Permission | Description |
+|---|---|---|
+| `/anticore help` | `anticore.command.help` | Command list |
+| `/anticore status` | `anticore.command.status` | Layers, cached chunks, timings, resends |
+| `/anticore stats` | `anticore.command.stats` | Cache, workers and timing counters |
+| `/anticore check <player> <x> <y> <z>` | `anticore.command.check` | Surface, flags and visibility for one block |
+| `/anticore reload` | `anticore.command.reload` | Reload config and messages |
+| `/anticore debug` | `anticore.command.debug` | Toggle verbose logging |
 
-Permission: `anticore.admin`.
+`anticore.admin` (default `op`) has all command nodes as children, so a LuckPerms
+group can either grant `anticore.admin` or individual `anticore.command.*` nodes.
+Aliases: `/acore`.
 
 ## License
 
