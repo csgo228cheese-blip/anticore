@@ -28,9 +28,6 @@ import java.util.List;
  * reached by the visibility pass stay real.</p>
  */
 public final class ChunkMasker {
-    /** Vanilla chunk global palette width for 1.18+ (ceil(log2(block state count))). */
-    private static final int GLOBAL_BITS = 15;
-
     private ChunkMasker() {
     }
 
@@ -213,9 +210,18 @@ public final class ChunkMasker {
 
     private static BaseChunk filledSection(BaseChunk source, int fill, ClientVersion version) {
         DataPalette palette = new DataPalette(new SingletonPalette(fill), null, PaletteType.CHUNK);
-        DataPalette biomes = source instanceof Chunk_v1_18 chunk ? chunk.getBiomeData() : PaletteType.BIOME.create();
+        DataPalette biomes = source instanceof Chunk_v1_18 chunk ? chunk.getBiomeData() : emptyBiomes(version);
         Chunk_v1_18 section = new Chunk_v1_18(version, fill == 0 ? 0 : SectionData.VOLUME, 0, palette, biomes);
         return section;
+    }
+
+    private static DataPalette emptyBiomes(ClientVersion version) {
+        return new DataPalette(new SingletonPalette(0), null, PaletteType.getBiomePaletteType(version));
+    }
+
+    private static BaseChunk emptySection(ClientVersion version) {
+        return new Chunk_v1_18(version, 0, 0,
+                new DataPalette(new SingletonPalette(0), null, PaletteType.CHUNK), emptyBiomes(version));
     }
 
     /** Copy of a section with its compact palette preserved, safe to mutate per player. */
@@ -225,7 +231,7 @@ public final class ChunkMasker {
 
     public static BaseChunk copyCompact(BaseChunk source, ClientVersion version) {
         if (source == null) {
-            return new Chunk_v1_18(version, 0, 0, PaletteType.CHUNK.create(), PaletteType.BIOME.create());
+            return emptySection(version);
         }
         if (!(source instanceof Chunk_v1_18 chunk)) {
             BaseChunk copy = BaseChunk.create();
@@ -239,19 +245,27 @@ public final class ChunkMasker {
             return copy;
         }
         DataPalette data = chunk.getChunkData();
-        if (data == null || data.palette == null || data.storage == null) {
+        if (data == null || data.palette == null) {
             return new Chunk_v1_18(version, chunk.getBlockCount(), chunk.getFluidCount(),
-                    PaletteType.CHUNK.create(), chunk.getBiomeData());
+                    new DataPalette(new SingletonPalette(0), null, PaletteType.CHUNK), chunk.getBiomeData());
         }
         Palette palette = data.palette;
         DataPalette copyPalette;
         if (palette instanceof SingletonPalette single) {
+            // Singleton sections legitimately have no storage; preserve their state
+            // instead of turning them into an empty list palette (palette size 0).
             copyPalette = new DataPalette(new SingletonPalette(single.idToState(0)), null, PaletteType.CHUNK);
+        } else if (data.storage == null) {
+            int state = palette.size() > 0 ? palette.idToState(0) : 0;
+            copyPalette = new DataPalette(new SingletonPalette(state), null, PaletteType.CHUNK);
         } else if (palette instanceof GlobalPalette) {
-            BitStorage storage = new BitStorage(GLOBAL_BITS, SectionData.VOLUME, data.storage.getData().clone());
+            // Keep the source bit width: 26.x state ids exceed 15 bits and the
+            // client/encoder packs the global palette with the stream's width.
+            int bits = data.storage.getBitsPerEntry();
+            BitStorage storage = new BitStorage(bits, SectionData.VOLUME, data.storage.getData().clone());
             copyPalette = new DataPalette(GlobalPalette.INSTANCE, storage, PaletteType.CHUNK);
         } else {
-            int bits = palette.getBits();
+            int bits = data.storage.getBitsPerEntry();
             int size = palette.size();
             int[] states = new int[size];
             for (int i = 0; i < size; i++) {

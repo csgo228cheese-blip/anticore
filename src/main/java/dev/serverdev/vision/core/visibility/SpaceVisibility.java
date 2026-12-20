@@ -113,6 +113,8 @@ public final class SpaceVisibility {
         /** True when the eye is outside the hideable volume and rays must seed it. */
         boolean raySeedOutside;
         boolean complete;
+        /** A block edit arrived while a pass was mid-flight; rerun once it finishes. */
+        boolean pendingTerrainRestart;
         volatile long chunkGeneration;
         long castGeneration;
 
@@ -149,6 +151,7 @@ public final class SpaceVisibility {
             rayIndex = 0;
             rayComplete = true;
             complete = false;
+            pendingTerrainRestart = false;
             castGeneration = -1;
         }
     }
@@ -198,10 +201,13 @@ public final class SpaceVisibility {
                 continue;
             }
             if ((probe.flags(x, y, z) & BlockFlags.OCCLUDING) != 0) {
-                // The block itself is no longer visible; the explored volume
-                // behind it is intentionally kept.
-                clearBit(state, state.masks, x, y, z);
+                // A block placed into visible air is itself still visible at the
+                // same cell; keep its mask bit so the block update reaches other
+                // players instead of being filtered as hidden. It no longer
+                // seeds expansion, and the pass must re-run so occlusion behind
+                // the new block is refreshed.
                 clearBit(state, state.core, x, y, z);
+                terrainChanged = true;
             } else {
                 // Newly opened air can reveal a new tunnel; the line-of-sight
                 // pass must run again from the current eye.
@@ -209,15 +215,23 @@ public final class SpaceVisibility {
             }
         }
 
+        if (terrainChanged && !state.complete) {
+            // Rapid digging/placing must not discard an unfinished pass every
+            // tick; otherwise visibility never catches up while running and
+            // building. Queue one restart for the moment this pass completes.
+            state.pendingTerrainRestart = true;
+        }
         double moved = Double.isNaN(state.eyeX) ? Double.MAX_VALUE
                 : Math.sqrt(sq(eyeX - state.eyeX) + sq(eyeY - state.eyeY) + sq(eyeZ - state.eyeZ));
         boolean bigMove = moved >= Math.max(16.0, restartDistance * 8.0);
         boolean chunkArrived = state.complete && state.castGeneration != state.chunkGeneration;
+        boolean terrainRestart = (terrainChanged || state.pendingTerrainRestart) && state.complete;
         // Never discard an unfinished pass for a small move: while flying the
         // old code restarted every couple of blocks and never finished, which
         // is why the reveal only caught up while standing still. A finished
         // pass restarts at the current eye; a big jump restarts immediately.
-        if (terrainChanged || chunkArrived || (moved >= restartDistance && (state.complete || bigMove))) {
+        if (terrainRestart || chunkArrived || (moved >= restartDistance && (state.complete || bigMove))) {
+            state.pendingTerrainRestart = false;
             restart(world, state, eyeX, eyeY, eyeZ, rayDirections, rayCount, rayDistance);
         }
 
@@ -374,8 +388,9 @@ public final class SpaceVisibility {
 
         if (!incomplete && state.complete) {
             double currentMoved = Math.sqrt(sq(eyeX - state.eyeX) + sq(eyeY - state.eyeY) + sq(eyeZ - state.eyeZ));
-            if (currentMoved >= restartDistance || state.castGeneration != state.chunkGeneration) {
-                // A newer pass for the current eye is pending.
+            if (currentMoved >= restartDistance || state.castGeneration != state.chunkGeneration
+                    || state.pendingTerrainRestart) {
+                // A newer pass for the current eye or recent block edits is pending.
                 incomplete = true;
             }
         }

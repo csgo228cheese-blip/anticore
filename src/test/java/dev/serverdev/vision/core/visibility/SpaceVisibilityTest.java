@@ -302,7 +302,25 @@ class SpaceVisibilityTest {
         world.solid(21, 16, 16);
         state.blockChanged(21, 16, 16);
         SpaceVisibility.Result closed = runToCompletion(world, state, 10.5, 16.62, 16.5, null, 0);
-        assertFalse(visibilityOf(closed).isVisible(21, 16, 16), "placed block clears its bit");
+        assertTrue(visibilityOf(closed).isVisible(21, 16, 16),
+                "a block placed into revealed air stays visible");
+    }
+
+    @Test
+    void blockEditsDuringAnUnfinishedPassDoNotStarveIt() {
+        GridWorld world = new GridWorld(33, 33, 33, 31);
+        SpaceVisibility.State state = new SpaceVisibility.State();
+        boolean completed = false;
+        for (int i = 0; i < 2000 && !completed; i++) {
+            int x = 2 + (i % 12);
+            int y = 2 + ((i / 12) % 12);
+            world.set(x, y, 16, (i & 1) == 0 ? AIR : SOLID);
+            state.blockChanged(x, y, 16);
+            SpaceVisibility.Result result = SpaceVisibility.expand(world, state, EYE_X, EYE_Y, EYE_Z,
+                    System.nanoTime() + 200_000_000L, 32, null, 0, 256.0, 2.0);
+            completed = result.passComplete();
+        }
+        assertTrue(completed, "continuous block edits must not prevent a pass from completing");
     }
 
     @Test

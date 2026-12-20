@@ -64,8 +64,6 @@ public final class VisibilityService {
         final Set<Long> pendingChanged = new HashSet<>();
         /** Chunks awaiting incremental block updates, with their last-sent base masks. */
         final Map<Long, PendingBase> pendingResends = new HashMap<>();
-        /** Chunks touched by a real block edit; always resent as a full chunk. */
-        final Set<Long> forcedResends = new HashSet<>();
         long lastComputeTick = Long.MIN_VALUE / 2;
         final Map<Long, Long> sentChunks = new ConcurrentHashMap<>();
         double eyeX;
@@ -193,7 +191,6 @@ public final class VisibilityService {
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
-        runtime.forcedResends.clear();
         runtime.previous = Map.of();
         runtime.previousEyeX = 0.0;
         runtime.previousEyeY = 0.0;
@@ -238,7 +235,6 @@ public final class VisibilityService {
         runtime.previousEyeZ = 0.0;
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
-        runtime.forcedResends.clear();
         runtime.joining = false;
         runtime.holdEnded = false;
         runtime.heldChunks.clear();
@@ -260,7 +256,6 @@ public final class VisibilityService {
         runtime.previous = Map.of();
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
-        runtime.forcedResends.clear();
         runtime.sentChunks.clear();
         runtime.joining = false;
         runtime.holdEnded = false;
@@ -356,37 +351,18 @@ public final class VisibilityService {
                     continue;
                 }
                 RuntimeState runtime = runtimes.get(player.getUniqueId());
-                if (runtime != null) {
-                    runtime.space.blockChanged(block.x(), block.y(), block.z());
-                    markDirty(player);
+                if (runtime == null) {
+                    continue;
                 }
                 Location eye = player.getEyeLocation();
                 double dx = eye.getX() - (block.x() + 0.5);
                 double dy = eye.getY() - (block.y() + 0.5);
                 double dz = eye.getZ() - (block.z() + 0.5);
-                if (runtime != null && dx * dx + dy * dy + dz * dz <= radiusSq) {
-                    // A real block edit (typically the player digging) moves the visibility
-                    // boundary by only a few blocks - far below min-changed-blocks. Force a
-                    // resend of the touched chunk(s) so the mining backfill stays real and
-                    // digging never runs into stale replacer material.
-                    int cx = block.x() >> 4;
-                    int cz = block.z() >> 4;
-                    runtime.forcedResends.add(WorldData.chunkKey(cx, cz));
-                    int margin = Math.max(1, config.visibility().backfillDepth());
-                    int lx = block.x() & 15;
-                    int lz = block.z() & 15;
-                    int minDx = lx < margin ? -1 : 0;
-                    int maxDx = lx > 15 - margin ? 1 : 0;
-                    int minDz = lz < margin ? -1 : 0;
-                    int maxDz = lz > 15 - margin ? 1 : 0;
-                    for (int ox = minDx; ox <= maxDx; ox++) {
-                        for (int oz = minDz; oz <= maxDz; oz++) {
-                            if (ox != 0 || oz != 0) {
-                                runtime.forcedResends.add(WorldData.chunkKey(cx + ox, cz + oz));
-                            }
-                        }
-                    }
+                if (dx * dx + dy * dy + dz * dz > radiusSq) {
+                    continue;
                 }
+                runtime.space.blockChanged(block.x(), block.y(), block.z());
+                markDirty(player);
             }
         }
     }
@@ -679,13 +655,6 @@ public final class VisibilityService {
             }
             changedChunks.add(chunkKey);
         }
-        // Real block edits need a full column replacement; a queued
-        // incremental update for the same chunk is superseded by it.
-        if (!runtime.forcedResends.isEmpty()) {
-            for (Long key : runtime.forcedResends) {
-                runtime.pendingResends.remove(key);
-            }
-        }
         if (changedChunks.isEmpty()) {
             return;
         }
@@ -707,7 +676,7 @@ public final class VisibilityService {
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
             RuntimeState runtime = runtimes.get(player.getUniqueId());
-            if (runtime == null || (runtime.pendingResends.isEmpty() && runtime.forcedResends.isEmpty())) {
+            if (runtime == null || runtime.pendingResends.isEmpty()) {
                 continue;
             }
             if (queuedResends.get() >= MAX_QUEUED_RESENDS) {
@@ -722,9 +691,7 @@ public final class VisibilityService {
                     currentVisibility.eyeX(), currentVisibility.eyeY(), currentVisibility.eyeZ());
             int pcx = player.getLocation().getBlockX() >> 4;
             int pcz = player.getLocation().getBlockZ() >> 4;
-            Set<Long> allKeys = new HashSet<>(runtime.pendingResends.keySet());
-            allKeys.addAll(runtime.forcedResends);
-            List<Long> keys = new ArrayList<>(allKeys);
+            List<Long> keys = new ArrayList<>(runtime.pendingResends.keySet());
             keys.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
             long now = System.nanoTime();
             for (Long key : keys) {
@@ -743,9 +710,8 @@ public final class VisibilityService {
                 if (Math.abs(cx - pcx) > 16 || Math.abs(cz - pcz) > 16) {
                     continue;
                 }
-                boolean full = runtime.forcedResends.remove(key);
                 PendingBase base = runtime.pendingResends.remove(key);
-                if (!full && base == null) {
+                if (base == null) {
                     continue;
                 }
                 World world = player.getWorld();
@@ -765,13 +731,8 @@ public final class VisibilityService {
                 }
                 resendBudget--;
                 queuedResends.incrementAndGet();
-                if (full) {
-                    resendWorker.execute(() -> sendFullChunk(playerId, worldId, user, cached, targetView, cx, cz));
-                } else {
-                    PendingBase pendingBase = base;
-                    resendWorker.execute(() -> sendIncremental(playerId, worldId, user, cached,
-                            pendingBase, targetView, cx, cz));
-                }
+                resendWorker.execute(() -> sendIncremental(playerId, worldId, user, cached,
+                        base, targetView, cx, cz));
             }
         }
     }
@@ -845,45 +806,6 @@ public final class VisibilityService {
         } catch (Throwable error) {
             plugin.getLogger().log(Level.WARNING,
                     "Initial chunk send failed for " + playerId + " chunk=" + chunkX + "," + chunkZ, error);
-        } finally {
-            queuedResends.decrementAndGet();
-        }
-    }
-
-    /**
-     * Full column replacement for real block edits. Visibility reveals use
-     * incremental block updates instead so the client never rebuilds a whole
-     * chunk or stalls on a large ChunkData packet.
-     */
-    private void sendFullChunk(UUID playerId, UUID worldId,
-                               com.github.retrooper.packetevents.protocol.player.User user,
-                               WorldCache.CachedColumn cached, PlayerVisibility visibility,
-                               int chunkX, int chunkZ) {
-        try {
-            Player player = Bukkit.getPlayer(playerId);
-            if (player == null || !player.isOnline()) {
-                return;
-            }
-            if (!player.getWorld().getUID().equals(worldId)) {
-                return;
-            }
-            MaskedChunk masked = layers.apply(player, cached.data(), cached.column(),
-                    cached.light(), visibility);
-            if (masked.column() == cached.column() && masked.light() == cached.light()) {
-                return;
-            }
-            if (plugin.debug()) {
-                plugin.getLogger().info("RESEND-FULL player=" + player.getName()
-                        + " chunk=" + chunkX + "," + chunkZ);
-            }
-            WrapperPlayServerChunkData wrapper = new WrapperPlayServerChunkData(masked.column(), masked.light());
-            long start = System.nanoTime();
-            sendObserved(user, wrapper);
-            resendCount.increment();
-            resendNanos.add(System.nanoTime() - start);
-        } catch (Throwable error) {
-            plugin.getLogger().log(Level.WARNING,
-                    "Full resend failed for " + playerId + " chunk=" + chunkX + "," + chunkZ, error);
         } finally {
             queuedResends.decrementAndGet();
         }
