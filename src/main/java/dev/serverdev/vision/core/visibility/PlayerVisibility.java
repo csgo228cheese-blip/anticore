@@ -27,6 +27,30 @@ public final class PlayerVisibility {
         this.playerId = playerId;
     }
 
+    /**
+     * Lightweight read-only view of an existing mask map for a resend worker.
+     * The map is not copied; callers must pass an immutable or no-longer-mutated
+     * snapshot (published snapshots and per-chunk pending base maps qualify).
+     */
+    public static PlayerVisibility view(UUID playerId, Map<Long, long[]> masks,
+                                        double eyeX, double eyeY, double eyeZ) {
+        PlayerVisibility view = new PlayerVisibility(playerId);
+        view.masks = masks == null ? Collections.emptyMap() : masks;
+        if (!view.masks.isEmpty()) {
+            java.util.Set<Long> set = new java.util.HashSet<>();
+            for (Long key : view.masks.keySet()) {
+                int cx = (int) (key >> 38);
+                int cz = (int) ((key << 26) >> 38);
+                set.add(chunkKey(cx, cz));
+            }
+            view.chunks = java.util.Set.copyOf(set);
+        }
+        view.eyeX = eyeX;
+        view.eyeY = eyeY;
+        view.eyeZ = eyeZ;
+        return view;
+    }
+
     public UUID playerId() {
         return playerId;
     }

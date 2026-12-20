@@ -1,7 +1,13 @@
 package dev.serverdev.vision.anticore.vision;
 
 import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.netty.channel.ChannelHelper;
+import com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk;
+import com.github.retrooper.packetevents.protocol.world.chunk.Column;
+import com.github.retrooper.packetevents.util.Vector3i;
+import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerChunkData;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange;
 import dev.serverdev.vision.anticore.AntiCorePlugin;
 import dev.serverdev.vision.anticore.api.MaskedChunk;
 import dev.serverdev.vision.anticore.config.PluginConfig;
@@ -46,14 +52,19 @@ import java.util.logging.Level;
  * view; block updates are serialized by the per-chunk section lock.</p>
  */
 public final class VisibilityService {
+    /** Client state before the queued incremental resend: old masks and eye. */
+    private record PendingBase(Map<Long, long[]> masks, double eyeX, double eyeY, double eyeZ) {
+    }
+
     private static final class RuntimeState {
         final VisibilityBuffer buffer = new VisibilityBuffer();
         volatile SpaceVisibility.State space = new SpaceVisibility.State();
         boolean spaceIncomplete;
         /** Sections changed by unpublished partial passes of the current pass. */
         final Set<Long> pendingChanged = new HashSet<>();
-        final Set<Long> pendingResends = new HashSet<>();
-        /** Chunks touched by a real block edit; always resent even if the diff is below min-changed-blocks. */
+        /** Chunks awaiting incremental block updates, with their last-sent base masks. */
+        final Map<Long, PendingBase> pendingResends = new HashMap<>();
+        /** Chunks touched by a real block edit; always resent as a full chunk. */
         final Set<Long> forcedResends = new HashSet<>();
         long lastComputeTick = Long.MIN_VALUE / 2;
         final Map<Long, Long> sentChunks = new ConcurrentHashMap<>();
@@ -75,6 +86,9 @@ public final class VisibilityService {
         boolean inFlight;
         long generation;
         Map<Long, long[]> previous = Map.of();
+        double previousEyeX;
+        double previousEyeY;
+        double previousEyeZ;
         /** Initial chunk burst: packets are held until visibility for them is ready. */
         boolean joining;
         long joinAtNanos;
@@ -178,7 +192,12 @@ public final class VisibilityService {
         getOrCreate(player);
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         runtime.pendingChanged.clear();
+        runtime.pendingResends.clear();
+        runtime.forcedResends.clear();
         runtime.previous = Map.of();
+        runtime.previousEyeX = 0.0;
+        runtime.previousEyeY = 0.0;
+        runtime.previousEyeZ = 0.0;
         runtime.dirty = true;
         runtime.fullDiff = false;
         runtime.joining = true;
@@ -214,6 +233,9 @@ public final class VisibilityService {
         // Keep the explored-section buffer: a same-world teleport must not wipe
         // what the player has already mapped.
         runtime.previous = Map.of();
+        runtime.previousEyeX = 0.0;
+        runtime.previousEyeY = 0.0;
+        runtime.previousEyeZ = 0.0;
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
         runtime.forcedResends.clear();
@@ -572,9 +594,15 @@ public final class VisibilityService {
         // arrays that the published visibility map still references.
         Map<Long, long[]> merged = computed.masks();
         Map<Long, long[]> previous = runtime.previous;
+        double previousEyeX = runtime.previousEyeX;
+        double previousEyeY = runtime.previousEyeY;
+        double previousEyeZ = runtime.previousEyeZ;
         visibility.publish(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
                 computed.yaw(), computed.pitch());
         runtime.previous = merged;
+        runtime.previousEyeX = computed.eyeX();
+        runtime.previousEyeY = computed.eyeY();
+        runtime.previousEyeZ = computed.eyeZ();
         runtime.dirty = false;
         computeCount.increment();
         totalComputeNanos.add(computed.nanos());
@@ -596,7 +624,7 @@ public final class VisibilityService {
             runtime.pendingChanged.clear();
             changed = all;
         }
-        enqueueResends(runtime, previous, merged, changed, player);
+        enqueueResends(runtime, previous, previousEyeX, previousEyeY, previousEyeZ, merged, changed, player);
     }
 
     /**
@@ -616,55 +644,52 @@ public final class VisibilityService {
         runtime.initialQueue.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
     }
 
-    private void enqueueResends(RuntimeState runtime, Map<Long, long[]> previous, Map<Long, long[]> current,
-                                long[] changedSections, Player player) {
-        int minChanged = config.resend().minChangedBlocks();
+    private void enqueueResends(RuntimeState runtime, Map<Long, long[]> previous,
+                                double previousEyeX, double previousEyeY, double previousEyeZ,
+                                Map<Long, long[]> current, long[] changedSections, Player player) {
         Set<Long> changedChunks = new HashSet<>();
-        long[] keys = changedSections;
+        List<Long> keys = new ArrayList<>();
         if (runtime.fullDiff) {
             runtime.fullDiff = false;
-            keys = new long[current.size()];
-            int i = 0;
             for (Long key : current.keySet()) {
-                keys[i++] = key;
+                keys.add(key);
+            }
+            for (Long key : previous.keySet()) {
+                if (!current.containsKey(key)) {
+                    keys.add(key);
+                }
+            }
+        } else {
+            for (long key : changedSections) {
+                keys.add(key);
             }
         }
-        for (long sectionKey : keys) {
-            long[] now = current.get(sectionKey);
-            if (now == null) {
-                continue;
+        // Coalesce every change since the client's last state into one base
+        // snapshot per chunk. A pending chunk keeps its oldest base; a newer
+        // publish only adds sections that were not pending yet.
+        for (Long sectionKey : keys) {
+            long chunkKey = chunkKeyOfSection(sectionKey);
+            PendingBase base = runtime.pendingResends.get(chunkKey);
+            if (base == null) {
+                base = new PendingBase(new HashMap<>(), previousEyeX, previousEyeY, previousEyeZ);
+                runtime.pendingResends.put(chunkKey, base);
             }
-            long[] old = previous.get(sectionKey);
-            int changed = old == null ? bitCount(now) : bitDifference(old, now);
-            int revealed = old == null ? changed : revealedBits(old, now);
-            // A single newly visible ore or cave-face block must reach the client
-            // even though it is far below min-changed-blocks. Hiding-only changes
-            // still go through the threshold to avoid resend churn.
-            if (revealed > 0 || changed >= minChanged || (old == null && changed > 0)) {
-                changedChunks.add(chunkKeyOfSection(sectionKey));
+            if (!base.masks().containsKey(sectionKey)) {
+                base.masks().put(sectionKey, previous.get(sectionKey));
             }
+            changedChunks.add(chunkKey);
         }
-        for (Map.Entry<Long, long[]> entry : previous.entrySet()) {
-            if (!current.containsKey(entry.getKey()) && bitCount(entry.getValue()) >= minChanged) {
-                changedChunks.add(chunkKeyOfSection(entry.getKey()));
-            }
-        }
+        // Real block edits need a full column replacement; a queued
+        // incremental update for the same chunk is superseded by it.
         if (!runtime.forcedResends.isEmpty()) {
-            changedChunks.addAll(runtime.forcedResends);
-            runtime.forcedResends.clear();
+            for (Long key : runtime.forcedResends) {
+                runtime.pendingResends.remove(key);
+            }
         }
         if (changedChunks.isEmpty()) {
             return;
         }
         scheduledChunks.add(changedChunks.size());
-        List<Long> sorted = new ArrayList<>(changedChunks);
-        int pcx = player.getLocation().getBlockX() >> 4;
-        int pcz = player.getLocation().getBlockZ() >> 4;
-        sorted.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
-        int limit = Math.min(sorted.size(), config.resend().maxChunksPerUpdate());
-        for (int i = 0; i < limit; i++) {
-            runtime.pendingResends.add(sorted.get(i));
-        }
     }
 
     /**
@@ -682,15 +707,24 @@ public final class VisibilityService {
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
             RuntimeState runtime = runtimes.get(player.getUniqueId());
-            if (runtime == null || runtime.pendingResends.isEmpty()) {
+            if (runtime == null || (runtime.pendingResends.isEmpty() && runtime.forcedResends.isEmpty())) {
                 continue;
             }
             if (queuedResends.get() >= MAX_QUEUED_RESENDS) {
                 return;
             }
+            PlayerVisibility currentVisibility = states.get(player.getUniqueId());
+            if (currentVisibility == null) {
+                continue;
+            }
+            UUID playerId = player.getUniqueId();
+            PlayerVisibility targetView = PlayerVisibility.view(playerId, currentVisibility.masks(),
+                    currentVisibility.eyeX(), currentVisibility.eyeY(), currentVisibility.eyeZ());
             int pcx = player.getLocation().getBlockX() >> 4;
             int pcz = player.getLocation().getBlockZ() >> 4;
-            List<Long> keys = new ArrayList<>(runtime.pendingResends);
+            Set<Long> allKeys = new HashSet<>(runtime.pendingResends.keySet());
+            allKeys.addAll(runtime.forcedResends);
+            List<Long> keys = new ArrayList<>(allKeys);
             keys.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
             long now = System.nanoTime();
             for (Long key : keys) {
@@ -700,7 +734,7 @@ public final class VisibilityService {
                 Long sentAt = runtime.sentChunks.get(key);
                 if (sentAt == null || now - sentAt < 20_000_000L) {
                     // The initial column has not been written yet (or was
-                    // written a moment ago). Wait; otherwise a resend could
+                    // written a moment ago). Wait; otherwise an update could
                     // arrive before the packet it is meant to correct.
                     continue;
                 }
@@ -709,7 +743,11 @@ public final class VisibilityService {
                 if (Math.abs(cx - pcx) > 16 || Math.abs(cz - pcz) > 16) {
                     continue;
                 }
-                runtime.pendingResends.remove(key);
+                boolean full = runtime.forcedResends.remove(key);
+                PendingBase base = runtime.pendingResends.remove(key);
+                if (!full && base == null) {
+                    continue;
+                }
                 World world = player.getWorld();
                 WorldCache.CachedColumn cached = worlds.cachedColumn(world, cx, cz);
                 if (cached == null) {
@@ -720,8 +758,6 @@ public final class VisibilityService {
                     }
                     continue;
                 }
-                PlayerVisibility visibility = states.get(player.getUniqueId());
-                UUID playerId = player.getUniqueId();
                 UUID worldId = world.getUID();
                 var user = PacketEvents.getAPI().getPlayerManager().getUser(player);
                 if (user == null) {
@@ -729,7 +765,13 @@ public final class VisibilityService {
                 }
                 resendBudget--;
                 queuedResends.incrementAndGet();
-                resendWorker.execute(() -> sendResend(playerId, worldId, user, cached, visibility, cx, cz));
+                if (full) {
+                    resendWorker.execute(() -> sendFullChunk(playerId, worldId, user, cached, targetView, cx, cz));
+                } else {
+                    PendingBase pendingBase = base;
+                    resendWorker.execute(() -> sendIncremental(playerId, worldId, user, cached,
+                            pendingBase, targetView, cx, cz));
+                }
             }
         }
     }
@@ -791,13 +833,13 @@ public final class VisibilityService {
                     cached.light(), visibility);
             WrapperPlayServerChunkData wrapper = new WrapperPlayServerChunkData(masked.column(), masked.light());
             long start = System.nanoTime();
-            boolean previous = PacketGuard.SELF_SEND.get();
-            PacketGuard.SELF_SEND.set(true);
-            try {
-                user.sendPacketSilently(wrapper);
-            } finally {
-                PacketGuard.SELF_SEND.set(previous);
-            }
+            // Normal send path on the channel event loop: other PacketEvents
+            // consumers (AntiCheat's world reader) must see the masked column
+            // we actually send, otherwise their collision cache keeps the
+            // hidden terrain and movement prediction flags the player on the
+            // first reveal. The guard is set on the event loop so our own and
+            // AntiFreecam's packet listeners skip this synthetic packet.
+            sendObserved(user, wrapper);
             initialSendCount.increment();
             resendNanos.add(System.nanoTime() - start);
         } catch (Throwable error) {
@@ -808,10 +850,15 @@ public final class VisibilityService {
         }
     }
 
-    private void sendResend(UUID playerId, UUID worldId,
-                            com.github.retrooper.packetevents.protocol.player.User user,
-                            WorldCache.CachedColumn cached, PlayerVisibility visibility,
-                            int chunkX, int chunkZ) {
+    /**
+     * Full column replacement for real block edits. Visibility reveals use
+     * incremental block updates instead so the client never rebuilds a whole
+     * chunk or stalls on a large ChunkData packet.
+     */
+    private void sendFullChunk(UUID playerId, UUID worldId,
+                               com.github.retrooper.packetevents.protocol.player.User user,
+                               WorldCache.CachedColumn cached, PlayerVisibility visibility,
+                               int chunkX, int chunkZ) {
         try {
             Player player = Bukkit.getPlayer(playerId);
             if (player == null || !player.isOnline()) {
@@ -826,26 +873,133 @@ public final class VisibilityService {
                 return;
             }
             if (plugin.debug()) {
-                plugin.getLogger().info("RESEND player=" + player.getName()
+                plugin.getLogger().info("RESEND-FULL player=" + player.getName()
                         + " chunk=" + chunkX + "," + chunkZ);
             }
             WrapperPlayServerChunkData wrapper = new WrapperPlayServerChunkData(masked.column(), masked.light());
             long start = System.nanoTime();
-            boolean previous = PacketGuard.SELF_SEND.get();
-            PacketGuard.SELF_SEND.set(true);
-            try {
-                user.sendPacketSilently(wrapper);
-            } finally {
-                PacketGuard.SELF_SEND.set(previous);
-            }
+            sendObserved(user, wrapper);
             resendCount.increment();
             resendNanos.add(System.nanoTime() - start);
         } catch (Throwable error) {
             plugin.getLogger().log(Level.WARNING,
-                    "Resend failed for " + playerId + " chunk=" + chunkX + "," + chunkZ, error);
+                    "Full resend failed for " + playerId + " chunk=" + chunkX + "," + chunkZ, error);
         } finally {
             queuedResends.decrementAndGet();
         }
+    }
+
+    /**
+     * Sends only the blocks whose masked state changes between the client's
+     * base snapshot and the current visibility. MultiBlockChange is tiny
+     * compared with ChunkData, keeps the client's chunk mesh intact and is
+     * observed by AntiCheat's world reader through the normal send pipeline.
+     */
+    private void sendIncremental(UUID playerId, UUID worldId,
+                                 com.github.retrooper.packetevents.protocol.player.User user,
+                                 WorldCache.CachedColumn cached, PendingBase base, PlayerVisibility target,
+                                 int chunkX, int chunkZ) {
+        try {
+            Player player = Bukkit.getPlayer(playerId);
+            if (player == null || !player.isOnline()) {
+                return;
+            }
+            if (!player.getWorld().getUID().equals(worldId)) {
+                return;
+            }
+            if (base.masks().isEmpty()) {
+                return;
+            }
+            PlayerVisibility oldView = PlayerVisibility.view(playerId, base.masks(),
+                    base.eyeX(), base.eyeY(), base.eyeZ());
+            Column oldColumn = layers.apply(player, cached.data(), cached.column(),
+                    cached.light(), oldView).column();
+            Column newColumn = layers.apply(player, cached.data(), cached.column(),
+                    cached.light(), target).column();
+            BaseChunk[] oldSections = oldColumn.getChunks();
+            BaseChunk[] newSections = newColumn.getChunks();
+            long start = System.nanoTime();
+            int sectionsChanged = 0;
+            int blocksChanged = 0;
+            for (Long sectionKey : base.masks().keySet()) {
+                int sx = decodeSectionX(sectionKey);
+                int sz = decodeSectionZ(sectionKey);
+                if (sx != chunkX || sz != chunkZ) {
+                    continue;
+                }
+                int sectionY = decodeSectionY(sectionKey);
+                int index = sectionY - cached.data().minSectionY();
+                if (index < 0 || index >= cached.data().sectionCount()) {
+                    continue;
+                }
+                BaseChunk oldChunk = index < oldSections.length ? oldSections[index] : null;
+                BaseChunk newChunk = index < newSections.length ? newSections[index] : null;
+                if (oldChunk == newChunk) {
+                    continue;
+                }
+                List<WrapperPlayServerMultiBlockChange.EncodedBlock> changes = new ArrayList<>();
+                for (int y = 0; y < 16; y++) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            int oldId = oldChunk == null ? 0 : oldChunk.getBlockId(x, y, z);
+                            int newId = newChunk == null ? 0 : newChunk.getBlockId(x, y, z);
+                            if (oldId != newId) {
+                                changes.add(new WrapperPlayServerMultiBlockChange.EncodedBlock(newId, x, y, z));
+                            }
+                        }
+                    }
+                }
+                if (changes.isEmpty()) {
+                    continue;
+                }
+                sectionsChanged++;
+                blocksChanged += changes.size();
+                Vector3i sectionPosition = new Vector3i(chunkX, sectionY, chunkZ);
+                final int batchSize = 1024;
+                for (int offset = 0; offset < changes.size(); offset += batchSize) {
+                    int end = Math.min(changes.size(), offset + batchSize);
+                    WrapperPlayServerMultiBlockChange.EncodedBlock[] batch =
+                            changes.subList(offset, end).toArray(new WrapperPlayServerMultiBlockChange.EncodedBlock[0]);
+                    WrapperPlayServerMultiBlockChange wrapper = new WrapperPlayServerMultiBlockChange(
+                            sectionPosition, Boolean.TRUE, batch);
+                    sendObserved(user, wrapper);
+                }
+            }
+            if (blocksChanged > 0) {
+                if (plugin.debug()) {
+                    plugin.getLogger().info("RESEND-INCR player=" + player.getName()
+                            + " chunk=" + chunkX + "," + chunkZ
+                            + " sections=" + sectionsChanged + " blocks=" + blocksChanged);
+                }
+                resendCount.increment();
+                resendNanos.add(System.nanoTime() - start);
+            }
+        } catch (Throwable error) {
+            plugin.getLogger().log(Level.WARNING,
+                    "Incremental resend failed for " + playerId + " chunk=" + chunkX + "," + chunkZ, error);
+        } finally {
+            queuedResends.decrementAndGet();
+        }
+    }
+
+    /**
+     * Sends a synthetic masked packet through the normal encoder (so every
+     * other PacketEvents listener observes what the client receives) while the
+     * AntiCore guard is pinned on the channel event loop thread. Doing this
+     * from the resend thread would run the encoder asynchronously on Netty
+     * with the ThreadLocal guard cleared.
+     */
+    private static void sendObserved(com.github.retrooper.packetevents.protocol.player.User user,
+                                     PacketWrapper<?> wrapper) {
+        ChannelHelper.runInEventLoop(user.getChannel(), () -> {
+            boolean previous = PacketGuard.SELF_SEND.get();
+            PacketGuard.SELF_SEND.set(true);
+            try {
+                user.sendPacket(wrapper);
+            } finally {
+                PacketGuard.SELF_SEND.set(previous);
+            }
+        });
     }
 
     public void shutdown() {
@@ -918,40 +1072,29 @@ public final class VisibilityService {
     }
 
     private static long chunkKeyOfSection(long sectionKey) {
+        int cx = decodeSectionX(sectionKey);
+        int cz = decodeSectionZ(sectionKey);
+        return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+    }
+
+    private static int decodeSectionX(long sectionKey) {
         int cx = (int) (sectionKey >> 38);
         if ((cx & 0x2000000) != 0) {
             cx |= ~0x3FFFFFF;
         }
+        return cx;
+    }
+
+    private static int decodeSectionZ(long sectionKey) {
         int cz = (int) ((sectionKey << 26) >> 38);
         if ((cz & 0x2000000) != 0) {
             cz |= ~0x3FFFFFF;
         }
-        return ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+        return cz;
     }
 
-    private static int bitCount(long[] mask) {
-        int total = 0;
-        for (long word : mask) {
-            total += Long.bitCount(word);
-        }
-        return total;
-    }
-
-    private static int bitDifference(long[] a, long[] b) {
-        int total = 0;
-        for (int i = 0; i < Math.min(a.length, b.length); i++) {
-            total += Long.bitCount(a[i] ^ b[i]);
-        }
-        return total;
-    }
-
-    /** Bits set in the new mask but not in the old one (newly revealed blocks). */
-    private static int revealedBits(long[] oldMask, long[] newMask) {
-        int total = 0;
-        for (int i = 0; i < Math.min(oldMask.length, newMask.length); i++) {
-            total += Long.bitCount(newMask[i] & ~oldMask[i]);
-        }
-        return total;
+    private static int decodeSectionY(long sectionKey) {
+        return (int) (sectionKey & 0xFFF) - 2048;
     }
 
     private static int distanceSq(long chunkKey, int cx, int cz) {

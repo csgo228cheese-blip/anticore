@@ -79,7 +79,7 @@ public final class ChunkMasker {
                 int fill = settings.fillStateId() > 0 ? settings.fillStateId()
                         : (sectionData != null && sectionData.fillStateId() > 0 ? sectionData.fillStateId()
                         : data.defaultFillStateId());
-                if (fullyBelow && visible == null) {
+                if (fullyBelow && visible == null && !data.hasFloatingIslands()) {
                     result[i] = hiddenSection(source[i], data, sectionData, fill, baseY, version);
                     continue;
                 }
@@ -104,12 +104,13 @@ public final class ChunkMasker {
                 for (int x = 0; x < 16; x++) {
                     int surface = data.surfaceY(x, z);
                     boolean protectedBlock = worldY > surface - layers;
+                    boolean floatingGap = data.isFloatingGap(x, worldY, z);
                     int idx = SectionData.index(x, y, z);
                     boolean visibleBlock = false;
-                    if (!protectedBlock && visible != null) {
+                    if (!protectedBlock && !floatingGap && visible != null) {
                         visibleBlock = (visible[idx >>> 6] & (1L << (idx & 63))) != 0;
                     }
-                    if (protectedBlock || visibleBlock) {
+                    if (protectedBlock || floatingGap || visibleBlock) {
                         int id = source == null ? 0 : source.getBlockId(x, y, z);
                         if (id != 0) {
                             nonAir++;

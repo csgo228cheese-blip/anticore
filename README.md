@@ -2,8 +2,8 @@
 
 Shared terrain, visibility and occlusion core for the ServerDev anti-freecam stack on **Paper 1.21.0–26.4.0**.
 
-AntiCore is the single place where terrain is cached, per-player visibility is computed and chunks are
-resent. AntiFreecam, AntiESP and AntiXray plug into it as small consumers; none of them duplicates the
+AntiCore is the single place where terrain is cached, per-player visibility is computed and changed
+blocks are sent. AntiFreecam, AntiESP and AntiXray plug into it as small consumers; none of them duplicates the
 terrain cache, line-of-sight visibility or resend scheduler.
 
 | Module | Responsibility |
@@ -35,10 +35,12 @@ terrain cache, line-of-sight visibility or resend scheduler.
   into air connected to the visible air (the same mine), that local area is revealed; air behind a
   real wall or in a sealed room stays hidden. A pass keeps its eye until it finishes, so moving does
   not discard progress; already visible sections farther than 64 blocks are not re-walked.
-* **Landscape surface** — the surface of a column is its highest solid landscape block. Sky-exposed
+* **Landscape surface** - the surface of a column is its highest solid landscape block. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
-  ground below them.
-* **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
+  ground below them. Detached terrain (naturally generated floating islands, End islands) is detected
+  with a flood fill from the world floor: the open air between the ground and the island underside is
+  kept real instead of being filled, while the island itself and its internal cavities stay masked.
+* **Digging updates** - a real block edit forces a full resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
   surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
@@ -50,8 +52,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
   initial chunk sends (Netty threads) and resends (the resend thread), so one packet is masked once by
   the whole stack.
-* **Resends** - when a visibility snapshot changes, affected chunks are queued, sorted by distance and
-  handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
+* **Resends** - when a visibility snapshot changes, only the blocks whose masked state actually
+  changed are sent, as `MULTI_BLOCK_CHANGE` batches computed on a dedicated resend thread; full chunk
+  columns are not rebuilt on reveal, so the client does not hitch or stall. The updates go through the
+  normal PacketEvents send path on the channel event loop, so anticheat world caches (AntiCheat) see
+  exactly what the client sees. Real block edits still send a full column replacement. Updates are
   only sent after the chunk's initial column has been written, so a late initial packet cannot
   overwrite a fresher masked column.
 
