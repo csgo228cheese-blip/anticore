@@ -1,0 +1,17 @@
+prefix: "<gray>[<aqua>AntiCore</aqua>]</gray> "
+command:
+  no-permission: "<red>У вас нет прав на это действие."
+  reloaded: "<green>Конфигурация перезагружена за <white><time> мс</white>."
+  status:
+    header: "<aqua>Статус AntiCore"
+    line: "<gray><key>:</gray> <white><value>"
+  help:
+    - "<gray>Команды AntiCore:</gray>"
+    - "<white>/anticore status</white> <dark_gray>-</dark_gray> состояние и кэш"
+    - "<white>/anticore stats</white> <dark_gray>-</dark_gray> кэш, воркеры и тайминги"
+    - "<white>/anticore check <player> <x> <y> <z></white> <dark_gray>-</dark_gray> флаги и видимость блока"
+    - "<white>/anticore reload</white> <dark_gray>-</dark_gray> перезагрузить конфиг и сообщения"
+    - "<white>/anticore debug</white> <dark_gray>-</dark_gray> переключить отладочный лог"
+  unknown: "<red>Неизвестная подкоманда. Используйте <white>/anticore help</white>."
+  debug-on: "<green>Отладочный лог включён."
+  debug-off: "<yellow>Отладочный лог выключен."

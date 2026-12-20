@@ -18,8 +18,8 @@ import java.util.UUID;
 
 public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
     private final AntiCorePlugin plugin;
-    private final WorldCache worlds;
-    private final VisibilityService visibility;
+    private volatile WorldCache worlds;
+    private volatile VisibilityService visibility;
     private final LayerRegistry layers;
 
     public AntiCoreApiImpl(AntiCorePlugin plugin, WorldCache worlds, VisibilityService visibility,
@@ -28,6 +28,17 @@ public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
         this.worlds = worlds;
         this.visibility = visibility;
         this.layers = layers;
+    }
+
+    /**
+     * Points an existing service instance at the runtime created by
+     * {@code /anticore reload}. Consumers keep the API reference they loaded on
+     * enable, so re-creating the object would leave them with a cache that was
+     * cleared by the reload.
+     */
+    public void rebind(WorldCache worlds, VisibilityService visibility) {
+        this.worlds = worlds;
+        this.visibility = visibility;
     }
 
     @Override
@@ -48,6 +59,12 @@ public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
     }
 
     @Override
+    public boolean isLiquidState(int stateId) {
+        return dev.serverdev.vision.core.block.BlockFlags.isLiquid(worlds.classifier().flags(stateId));
+    }
+
+    @Override
+    /** Highest landscape block Y at the column (water/leaves/logs excluded). */
     public int surfaceY(World world, int x, int z) {
         WorldData data = worlds.world(world);
         return data == null ? world.getMinHeight() - 1 : data.surfaceY(x, z);

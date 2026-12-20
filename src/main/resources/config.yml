@@ -1,28 +1,36 @@
 # AntiCore configuration
 # config-version is managed by the plugin. Do not change it manually.
-config-version: 1
+config-version: 2
+
+# Messages locale: en_EN (default) or ru_RU. Uses messages.yml / messages_ru_RU.yml.
+language: en_EN
+
+# Use the player's Minecraft locale: ru -> Russian, anything else -> English.
+# When false, the configured language is used for everyone.
+player-locale: true
+
+# Check the GitHub releases endpoint for a newer plugin version on startup.
+# The request runs asynchronously; failures are silent at FINE level.
+update-check: true
 
 # Master switch for terrain caching and visibility computation.
 # When false, no packet is modified and no consumer receives visibility data.
 enabled: true
 
-# Visibility ray tracing shared by AntiFreecam, AntiESP and AntiOre.
+# Visibility shared by AntiFreecam (terrain masking) and AntiXray (ore masking).
+# The revealed volume is every air cell with a clear line of sight to the eye.
+# A breadth-first pass tests each neighbouring cell with a voxel ray, so the
+# space between sampling rays is computed instead of being sampled. Solid rock
+# is never traversed, so caves behind walls stay hidden.
 visibility:
-  # Maximum distance, in blocks, that a ray may reveal.
-  reveal-radius: 40
-  # Radius of the flood fill that keeps the player's own tunnel walkable.
-  near-radius: 6
-  # Radius around the eye where sampled air is expanded by one voxel in every
-  # direction. This widens thin ray paths to the tunnel cross-section.
-  dilation-radius: 16
-  # Number of spherical directions sampled per update.
-  ray-count: 512
-  # Mining safety buffer. After a ray hits the first visible block, this many
-  # voxels behind it along the same ray are also kept real. 3 means the player
-  # sees only the blocks in line of sight plus 3 blocks behind every visible
-  # surface, so digging into a wall reveals real terrain instead of replacer
-  # material. 0 disables the backfill (exact line of sight only).
-  backfill-depth: 3
+  # Legacy radius field (kept for old configs/tests). Visibility uses the full
+  # loaded view distance and no radius sphere.
+  reveal-radius: 64
+  # Fibonacci ray directions used only to seed the line-of-sight pass when the
+  # eye is outside the hideable volume (above the surface or inside a liquid).
+  # The volume fill runs on top of these seeds; upward rays are skipped for
+  # above-surface eyes because they can never reach a maskable cell.
+  ray-count: 4096
   # How often a player's visibility is recomputed.
   update-interval-ticks: 4
   # Moving less than this keeps the previous visibility snapshot.
@@ -34,35 +42,38 @@ visibility:
   # Async compute workers. 0 runs everything on the main thread.
   # Capped at availableProcessors / 2.
   worker-threads: 2
-  # Keep sections a player has already seen for this many update cycles.
-  # Prevents pop-in and resend churn when the player looks away briefly.
-  # 0 disables persistence.
-  persistence-ticks: 20
+  # Explored-section cache. -1 keeps every revealed section for the whole
+  # session so already visited mines/tunnels stay visible when returning.
+  # 0 disables caching; a positive value expires old sections after that many
+  # server ticks.
+  persistence-ticks: -1
 
-  # Pre-reveal the tunnel the player is about to enter. The look-ahead pass
-  # casts a smaller ray fan from the extrapolated position, so chunk resends
-  # and disk reads finish before the player arrives.
+  # Per-player cap on explored 16x16x16 visibility sections kept for the
+  # session (oldest evicted first, roughly 512 bytes per section).
+  max-cached-sections: 2048
+
+  # Pre-reveal the sphere the player is about to enter. The look-ahead pass
+  # evaluates a second sphere at the extrapolated position, so chunk resends
+  # finish before the player arrives.
   look-ahead:
-    enabled: true
+    enabled: false
     # Extrapolation distance in ticks (20 ticks = 1 second).
     ticks: 10
     # Hard cap on the extrapolated distance in blocks.
-    max-blocks: 16
-    # Rays for the look-ahead fan. Lower than ray-count because it only
-    # needs to cover the movement cone.
-    ray-count: 128
+    max-blocks: 8
 
 # Chunk resends after a visibility change.
 resend:
-  # Global maximum number of chunk resends per tick.
-  max-chunks-per-tick: 8
+  # Maximum chunk resends handed to the dedicated resend thread per tick.
+  # Masking and packet encoding run off the server thread; raise to reveal
+  # moving players faster, lower if CPU or client bandwidth is saturated.
+  max-chunks-per-tick: 16
   # Do not resend a chunk when fewer than this many blocks changed visibility.
-  # Filters micro-movement jitter; a real tunnel reveal changes far more.
-  # Direct block edits (digging/placing) bypass this threshold for the touched chunk(s),
-  # so the mining backfill (visibility.backfill-depth) always reaches the client immediately.
-  min-changed-blocks: 24
+  # 1 = every visibility change reaches the client (a single ore or cave block
+  # must not stay stale); raise only if resend bandwidth is a measured problem.
+  min-changed-blocks: 1
   # Maximum number of changed chunks queued from one visibility update.
-  max-chunks-per-update: 1024
+  max-chunks-per-update: 512
 
 # Worlds where AntiCore computes visibility. Consumers still apply their own
 # per-world switches on top of this.

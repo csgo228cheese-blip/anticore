@@ -66,9 +66,9 @@ public final class LayerRegistry {
         return new MaskedChunk(currentColumn, currentLight);
     }
 
-    public void onBlockChange(World world, int x, int y, int z) {
+    public void onBlockChange(World world, int x, int y, int z, ChunkData.BlockUpdate update) {
         for (Entry entry : entries) {
-            entry.layer().onBlockChange(world, x, y, z);
+            entry.layer().onBlockChange(world, x, y, z, update);
         }
     }
 

@@ -62,8 +62,14 @@ public final class BlockClassifier {
     );
 
     private final ClientVersion version;
-    /** Global ids are well below this bound on every vanilla version; larger ids bypass the cache. */
-    private final byte[] cache = new byte[131_072];
+    /**
+     * Global ids are well below this bound on every vanilla version; larger
+     * ids bypass the cache. Flags use bits up to 1 &lt;&lt; 9 (WATER/TERRAIN),
+     * so the cache must not be a byte array: truncating to 8 bits silently
+     * dropped TERRAIN and WATER and made hidden lava/terrain look like
+     * non-terrain fill.
+     */
+    private final short[] cache = new short[131_072];
 
     public BlockClassifier(ClientVersion version) {
         this.version = version;
@@ -74,15 +80,20 @@ public final class BlockClassifier {
      */
     public int flags(int stateId) {
         if (stateId >= 0 && stateId < cache.length) {
-            byte cached = cache[stateId];
-            if (cached != 0) {
-                return cached & 0xFF;
-            }
-            int flags = classify(stateId);
-            cache[stateId] = (byte) (flags == 0 ? 0xFF : flags);
-            return flags;
+            return cachedFlags(cache, stateId, this::classify);
         }
         return classify(stateId);
+    }
+
+    /** Cache lookup shared with tests; keeps every flag bit (TERRAIN is bit 9). */
+    static int cachedFlags(short[] cache, int stateId, java.util.function.IntUnaryOperator classifier) {
+        short cached = cache[stateId];
+        if (cached != 0) {
+            return cached & 0xFFFF;
+        }
+        int flags = classifier.applyAsInt(stateId);
+        cache[stateId] = (short) flags;
+        return flags;
     }
 
     private int classify(int stateId) {
@@ -106,30 +117,82 @@ public final class BlockClassifier {
         String name = type.getName() == null ? "" : type.getName().toLowerCase(Locale.ROOT);
         boolean liquid = material != null && LIQUID_MATERIALS.contains(material);
         boolean transparent = isTransparent(material, name);
+        // Every liquid, including lava, is see-through for visibility: a lava
+        // block is rendered shorter than a full cube and the blocks below it
+        // are lava too. Treating lava as an occluder hid those lower blocks and
+        // cut visible lava lakes into stone-banded slices.
         boolean occluding = !liquid && !transparent;
-        // Lava is visually opaque even though it is a fluid.
-        if (material == MaterialType.LAVA) {
-            occluding = true;
-        }
+        boolean tree = isTreeName(name);
         int flags = 0;
         if (liquid) {
             flags |= BlockFlags.LIQUID;
         }
         if (material == MaterialType.LAVA) {
             flags |= BlockFlags.OPAQUE_FLUID;
+        } else if (liquid) {
+            flags |= BlockFlags.WATER;
+        }
+        if (tree) {
+            flags |= BlockFlags.TREE;
         }
         if (occluding) {
             flags |= BlockFlags.OCCLUDING;
         } else {
             flags |= BlockFlags.VISIBLE_MEDIA;
         }
-        if (material != null && NATURAL_MATERIALS.contains(material) && isNaturalName(name)) {
+        if (occluding && !liquid && !tree) {
+            flags |= BlockFlags.LANDSCAPE;
+        }
+        if (isNaturalName(name)) {
             flags |= BlockFlags.NATURAL;
+        }
+        if (isTerrainName(name)) {
+            flags |= BlockFlags.TERRAIN;
         }
         return flags;
     }
 
-    private static boolean isTransparent(MaterialType material, String name) {
+    /**
+     * Natural terrain blocks keep their original type when hidden. Ores and
+     * valuable blocks are excluded so they are still replaced by fill.
+     */
+    public static boolean isTerrainName(String name) {
+        if (name.contains("_ore") || name.equals("ancient_debris") || name.startsWith("raw_")
+                || name.equals("gilded_blackstone") || name.contains("chest") || name.contains("spawner")) {
+            return false;
+        }
+        return name.equals("stone") || name.equals("granite") || name.equals("diorite")
+                || name.equals("andesite") || name.contains("deepslate") || name.contains("tuff")
+                || name.equals("calcite") || name.contains("dripstone")
+                || name.contains("dirt") || name.equals("grass_block") || name.equals("podzol")
+                || name.equals("mycelium") || name.equals("mud") || name.equals("packed_mud")
+                || name.equals("clay") || name.equals("gravel") || name.contains("sand")
+                || name.equals("moss_block") || name.equals("moss_carpet")
+                || name.contains("snow") || name.contains("ice")
+                || name.equals("water") || name.equals("lava") || name.equals("bubble_column")
+                || name.equals("netherrack") || name.contains("basalt") || name.equals("blackstone")
+                || name.equals("end_stone") || name.equals("soul_sand") || name.equals("soul_soil")
+                || name.equals("magma_block") || name.equals("amethyst_block")
+                || name.equals("budding_amethyst") || name.contains("terracotta")
+                || name.contains("leaves") || name.endsWith("_log") || name.endsWith("_wood")
+                || name.contains("mushroom_block") || name.equals("mangrove_roots")
+                || name.equals("bamboo_block");
+    }
+
+    /** Tree parts never define the terrain surface of a column. */
+    public static boolean isTreeName(String name) {
+        return name.contains("leaves")
+                || name.endsWith("_log")
+                || name.endsWith("_wood")
+                || name.contains("mushroom_block")
+                || name.contains("mushroom_stem")
+                || name.contains("mangrove_roots")
+                || name.equals("bamboo_block")
+                || name.endsWith("_sapling")
+                || name.contains("azalea");
+    }
+
+    static boolean isTransparent(MaterialType material, String name) {
         if (material != null && NON_OCCLUDING_MATERIALS.contains(material)) {
             return true;
         }
@@ -151,12 +214,15 @@ public final class BlockClassifier {
                 || name.contains("flower")
                 || name.contains("sapling")
                 || name.contains("fern")
-                || name.contains("grass")
+                || name.equals("short_grass")
+                || name.equals("tall_grass")
+                || name.equals("grass")
                 || name.contains("vine")
                 || name.contains("kelp")
                 || name.contains("seagrass")
-                || name.contains("coral")
-                || name.contains("mushroom")
+                || (name.contains("coral") && !name.endsWith("_block"))
+                || name.equals("brown_mushroom")
+                || name.equals("red_mushroom")
                 || name.contains("roots")
                 || name.contains("sprouts")
                 || name.contains("wheat")
@@ -174,6 +240,10 @@ public final class BlockClassifier {
                 || name.contains("gate")
                 || name.contains("door")
                 || name.contains("trapdoor")
+                // Spikes are opened/transparent shape-wise like a trapdoor: a
+                // dripstone curtain must not block sight into a cave. The
+                // full solid dripstone_block stays opaque.
+                || name.equals("pointed_dripstone")
                 || name.contains("button")
                 || name.contains("pressure_plate")
                 || name.contains("lever")
@@ -185,24 +255,22 @@ public final class BlockClassifier {
                 || name.contains("honey_block");
     }
 
-    private static boolean isNaturalName(String name) {
-        return name.endsWith("stone")
-                || name.endsWith("deepslate")
-                || name.endsWith("tuff")
-                || name.endsWith("andesite")
-                || name.endsWith("diorite")
-                || name.endsWith("granite")
-                || name.endsWith("calcite")
-                || name.endsWith("dirt")
-                || name.endsWith("grass_block")
-                || name.endsWith("sand")
-                || name.endsWith("gravel")
-                || name.endsWith("clay")
-                || name.endsWith("moss_block")
-                || name.endsWith("snow_block")
-                || name.endsWith("netherrack")
-                || name.endsWith("basalt")
-                || name.endsWith("blackstone")
-                || name.endsWith("end_stone");
+    /**
+     * Natural blocks that are safe as a section fill material. This is an
+     * explicit list of full, opaque, non-luminous cubes: suffix matching on
+     * "stone" used to match pointed_dripstone, which turned hidden dripstone
+     * cave sections into a solid cube of stalactites.
+     */
+    static boolean isNaturalName(String name) {
+        return switch (name) {
+            case "stone", "granite", "diorite", "andesite", "deepslate", "tuff", "calcite",
+                 "dripstone_block", "dirt", "coarse_dirt", "rooted_dirt", "grass_block",
+                 "podzol", "mycelium", "mud", "packed_mud", "clay", "gravel", "sand",
+                 "red_sand", "sandstone", "red_sandstone", "smooth_stone", "smooth_sandstone",
+                 "smooth_red_sandstone", "moss_block", "snow_block", "netherrack", "basalt",
+                 "smooth_basalt", "blackstone", "end_stone", "soul_sand", "soul_soil",
+                 "terracotta" -> true;
+            default -> name.endsWith("_terracotta") && !name.startsWith("glazed_");
+        };
     }
 }

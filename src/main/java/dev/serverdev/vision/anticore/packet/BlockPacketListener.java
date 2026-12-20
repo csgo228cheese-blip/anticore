@@ -50,15 +50,27 @@ public final class BlockPacketListener implements PacketListener {
 
     private void apply(org.bukkit.entity.Player player, Vector3i position, int stateId) {
         World world = player.getWorld();
+        var worlds = plugin.worlds();
+        var visibility = plugin.visibility();
+        if (worlds == null || visibility == null) {
+            // In-flight event during /anticore reload: the runtime is being
+            // replaced and the refreshed chunks will rebuild the cache.
+            return;
+        }
         int x = position.getX();
         int y = position.getY();
         int z = position.getZ();
-        int oldFlags = plugin.anticore().flags(world, x, y, z);
-        plugin.worlds().applyBlockChange(world, x, y, z, stateId);
-        plugin.layers().onBlockChange(world, x, y, z);
-        int newFlags = plugin.anticore().flags(world, x, y, z);
+        dev.serverdev.vision.core.world.ChunkData.BlockUpdate update =
+                worlds.applyBlockChange(world, x, y, z, stateId);
+        if (update == null) {
+            return;
+        }
+        plugin.layers().onBlockChange(world, x, y, z, update);
+        var classifier = worlds.world(world).classifier();
+        int oldFlags = classifier.flags(update.oldStateId());
+        int newFlags = classifier.flags(stateId);
         if (((oldFlags ^ newFlags) & BlockFlags.OCCLUDING) != 0) {
-            plugin.visibility().onBlockChanged(world, x, y, z);
+            visibility.onBlockChanged(world, x, y, z);
         }
         if (plugin.debug()) {
             WrappedBlockState state = WrappedBlockState.getByGlobalId(

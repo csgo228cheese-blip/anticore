@@ -37,6 +37,28 @@ class OcclusionCoreTest {
     }
 
     @Test
+    void incrementalBlockUpdateAddsAndRemovesFullCubes() {
+        SectionMask empty = new SectionMask(null, null, null);
+        int index = SectionMask.index(2, 3, 4);
+        SectionMask full = empty.withBlock(index, true, null);
+        assertTrue(full.isFull(index));
+        assertFalse(empty.isFull(index));
+
+        SectionMask cleared = full.withBlock(index, false, null);
+        assertFalse(cleared.isFull(index));
+
+        SectionMask partial = empty.withBlock(index, false,
+                new VoxelBox[]{new VoxelBox(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)});
+        assertEquals(1, partial.partialCount());
+        assertFalse(partial.isFull(index));
+        assertTrue(partial.partial(index) != null);
+
+        SectionMask replaced = partial.withBlock(index, true, null);
+        assertEquals(0, replaced.partialCount());
+        assertTrue(replaced.isFull(index));
+    }
+
+    @Test
     void lineOfSightTesterFindsPartialBoxGap() {
         SectionMask mask = new SectionMask(new long[64], new int[]{SectionMask.index(4, 0, 0)},
                 new VoxelBox[][]{{new VoxelBox(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)}});

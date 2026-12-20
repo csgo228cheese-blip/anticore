@@ -19,7 +19,10 @@ public interface AntiCoreApi {
     /** Block flags at a world position; {@code BlockFlags.AIR} for unloaded Y. */
     int flags(World world, int x, int y, int z);
 
-    /** Highest non-air block Y at the column, or {@code minHeight - 1} if unknown. */
+    /** Protocol state id is water/lava/bubble column. */
+    boolean isLiquidState(int stateId);
+
+    /** Highest landscape block Y at the column (water/leaves/logs excluded), or {@code minHeight - 1} if unknown. */
     int surfaceY(World world, int x, int z);
 
     boolean isEnabled(World world);

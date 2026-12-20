@@ -51,13 +51,27 @@ public final class ChunkPacketListener implements PacketListener {
         if (!plugin.config().worldEnabled(world.getName())) {
             return;
         }
+        // A reload can tear the runtime down while an in-flight packet event
+        // is still running on the Netty thread; skip masking in that window.
+        WorldCache worlds = plugin.worlds();
+        dev.serverdev.vision.anticore.vision.VisibilityService visibilityService = plugin.visibility();
+        if (worlds == null || visibilityService == null) {
+            return;
+        }
         long start = System.nanoTime();
         LightData light = wrapper.getLightData();
-        WorldCache.CachedColumn cached = plugin.worlds().cacheColumn(world, column, light);
+        WorldCache.CachedColumn cached = worlds.cacheColumn(world, column, light);
+        if (visibilityService.holdInitialChunk(player, column.getX(), column.getZ())) {
+            // The join burst is buffered until a complete visibility pass
+            // covers it; holding the packet keeps the real column cached.
+            event.setCancelled(true);
+            seen.increment();
+            return;
+        }
         // Never create a session here: queued chunk packets can arrive after the
         // player quit, and re-creating the state would leak it for the rest of
         // the server's uptime. Join creates it on the main thread instead.
-        PlayerVisibility visibility = plugin.visibility().get(player);
+        PlayerVisibility visibility = visibilityService.get(player);
         MaskedChunk masked = plugin.layers().apply(player, cached.data(), cached.column(), cached.light(), visibility);
         boolean modified = masked.column() != cached.column();
         if (modified) {
@@ -74,7 +88,7 @@ public final class ChunkPacketListener implements PacketListener {
         maskNanos.add(System.nanoTime() - start);
         maskCalls.increment();
         seen.increment();
-        plugin.visibility().markChunkSent(player, column.getX(), column.getZ());
+        visibilityService.markChunkSent(player, column.getX(), column.getZ());
         if (plugin.debug()) {
             plugin.getLogger().info("CHUNK player=" + player.getName() + " chunk=" + column.getX() + "," + column.getZ()
                     + " changed=" + modified + " light=" + (light != null)

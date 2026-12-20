@@ -14,16 +14,26 @@ public final class SectionData {
 
     private final long[] occluding;
     private final long[] nonAir;
+    private final long[] liquid;
     private final int fillStateId;
     private final boolean hasAir;
     private final boolean hasOccluding;
+    private final boolean terrainOnly;
 
-    public SectionData(long[] occluding, long[] nonAir, int fillStateId, boolean hasAir, boolean hasOccluding) {
+    public SectionData(long[] occluding, long[] nonAir, long[] liquid, int fillStateId, boolean hasAir,
+                       boolean hasOccluding, boolean terrainOnly) {
         this.occluding = occluding;
         this.nonAir = nonAir;
+        this.liquid = liquid;
         this.fillStateId = fillStateId;
         this.hasAir = hasAir;
         this.hasOccluding = hasOccluding;
+        this.terrainOnly = terrainOnly;
+    }
+
+    /** True when every non-air block is a natural terrain material. */
+    public boolean terrainOnly() {
+        return terrainOnly;
     }
 
     public static int index(int x, int y, int z) {
@@ -31,7 +41,7 @@ public final class SectionData {
     }
 
     public static SectionData empty(int fillStateId) {
-        return new SectionData(new long[64], new long[64], fillStateId, true, false);
+        return new SectionData(new long[64], new long[64], new long[64], fillStateId, true, false, true);
     }
 
     public long[] occluding() {
@@ -40,6 +50,14 @@ public final class SectionData {
 
     public long[] nonAir() {
         return nonAir;
+    }
+
+    public long[] liquid() {
+        return liquid;
+    }
+
+    public boolean isLiquidIndex(int i) {
+        return (liquid[i >>> 6] & (1L << (i & 63))) != 0;
     }
 
     public int fillStateId() {
@@ -80,8 +98,10 @@ public final class SectionData {
     public static SectionData build(int sectionIndex, BlockIdSource source, BlockClassifier classifier, int defaultFillStateId) {
         long[] occluding = new long[64];
         long[] nonAir = new long[64];
+        long[] liquid = new long[64];
         boolean hasAir = false;
         boolean hasOccluding = false;
+        boolean terrainOnly = true;
         int[] naturalCounts = new int[8];
         int[] naturalIds = new int[8];
         for (int y = 0; y < 16; y++) {
@@ -94,12 +114,26 @@ public final class SectionData {
                         occluding[i >>> 6] |= 1L << (i & 63);
                         hasOccluding = true;
                     }
+                    if ((flags & BlockFlags.LIQUID) != 0) {
+                        liquid[i >>> 6] |= 1L << (i & 63);
+                    }
+                    boolean preservable = (flags & BlockFlags.NATURAL) != 0
+                            && (flags & BlockFlags.OCCLUDING) != 0
+                            && (flags & BlockFlags.LIQUID) == 0
+                            && (flags & BlockFlags.VISIBLE_MEDIA) == 0
+                            && (flags & BlockFlags.TREE) == 0;
                     if ((flags & BlockFlags.AIR) == 0) {
                         nonAir[i >>> 6] |= 1L << (i & 63);
+                        if (!preservable) {
+                            terrainOnly = false;
+                        }
                     } else {
                         hasAir = true;
                     }
-                    if ((flags & BlockFlags.NATURAL) != 0) {
+                    // Only full solid natural cubes may become the section
+                    // fill: a spike (pointed_dripstone), liquid or transparent
+                    // block would make the hidden section visibly wrong.
+                    if (preservable) {
                         recordNatural(id, naturalIds, naturalCounts);
                     }
                 }
@@ -113,7 +147,7 @@ public final class SectionData {
                 fill = naturalIds[k];
             }
         }
-        return new SectionData(occluding, nonAir, fill, hasAir, hasOccluding);
+        return new SectionData(occluding, nonAir, liquid, fill, hasAir, hasOccluding, terrainOnly);
     }
 
     public static SectionData buildFromBaseChunk(int sectionIndex, com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk chunk,

@@ -9,7 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Per-world cache of chunk metadata and section occupancy masks.
  */
-public final class WorldData {
+public final class WorldData implements VoxelWorld {
     private final UUID worldId;
     private final String worldName;
     private final int minHeight;
@@ -20,6 +20,15 @@ public final class WorldData {
     private final BlockClassifier classifier;
     private final int defaultFillStateId;
     private final ConcurrentHashMap<Long, ChunkData> chunks = new ConcurrentHashMap<>();
+    private final ThreadLocal<ChunkLookup> chunkLookup = ThreadLocal.withInitial(ChunkLookup::new);
+    private volatile long chunksVersion;
+
+    private static final class ChunkLookup {
+        long key;
+        long version;
+        ChunkData data;
+        boolean valid;
+    }
 
     public WorldData(UUID worldId, String worldName, int minHeight, int maxHeight,
                      BlockClassifier classifier, int defaultFillStateId) {
@@ -78,24 +87,53 @@ public final class WorldData {
         return chunks.get(chunkKey(chunkX, chunkZ));
     }
 
+    @Override
+    public boolean isChunkLoaded(int x, int z) {
+        return chunks.containsKey(chunkKey(x >> 4, z >> 4));
+    }
+
     public ChunkData chunkAt(int blockX, int blockZ) {
-        return chunks.get(chunkKey(blockX >> 4, blockZ >> 4));
+        int cx = blockX >> 4;
+        int cz = blockZ >> 4;
+        long key = chunkKey(cx, cz);
+        long version = chunksVersion;
+        ChunkLookup lookup = chunkLookup.get();
+        if (lookup.valid && lookup.version == version && lookup.key == key) {
+            return lookup.data;
+        }
+        ChunkData data = chunks.get(key);
+        lookup.key = key;
+        lookup.version = version;
+        lookup.data = data;
+        lookup.valid = true;
+        return data;
     }
 
     public ChunkData putChunk(ChunkData data) {
-        return chunks.put(chunkKey(data.chunkX(), data.chunkZ()), data);
+        ChunkData previous = chunks.put(chunkKey(data.chunkX(), data.chunkZ()), data);
+        chunksVersion++;
+        return previous;
     }
 
     public ChunkData putChunkIfAbsent(ChunkData data) {
-        return chunks.putIfAbsent(chunkKey(data.chunkX(), data.chunkZ()), data);
+        ChunkData previous = chunks.putIfAbsent(chunkKey(data.chunkX(), data.chunkZ()), data);
+        if (previous == null) {
+            chunksVersion++;
+        }
+        return previous;
     }
 
     public ChunkData removeChunk(int chunkX, int chunkZ) {
-        return chunks.remove(chunkKey(chunkX, chunkZ));
+        ChunkData previous = chunks.remove(chunkKey(chunkX, chunkZ));
+        if (previous != null) {
+            chunksVersion++;
+        }
+        return previous;
     }
 
     public void clear() {
         chunks.clear();
+        chunksVersion++;
     }
 
     public int flags(int x, int y, int z) {
@@ -114,16 +152,115 @@ public final class WorldData {
         if (section.isAirIndex(i)) {
             return BlockFlags.AIR;
         }
-        if (section.isOccludingIndex(i)) {
-            return BlockFlags.OCCLUDING;
+        int flags = section.isOccludingIndex(i) ? BlockFlags.OCCLUDING : BlockFlags.VISIBLE_MEDIA;
+        if (section.isLiquidIndex(i)) {
+            flags |= BlockFlags.LIQUID;
         }
-        return BlockFlags.VISIBLE_MEDIA;
+        return flags;
+    }
+
+    @Override
+    public Probe probe() {
+        return new CachedProbe();
+    }
+
+    /** Caches the last chunk section so a DDA step is a few array reads. */
+    private final class CachedProbe implements Probe {
+        private long chunkKey = Long.MIN_VALUE;
+        private ChunkData chunk;
+        private int sectionIndex = Integer.MIN_VALUE;
+        private SectionData section;
+        private long[] occluding;
+        private long[] nonAir;
+        private long[] liquid;
+
+        private boolean locateChunk(int x, int z) {
+            long key = chunkKey(x >> 4, z >> 4);
+            if (key != chunkKey) {
+                chunk = chunkAt(x, z);
+                chunkKey = key;
+                sectionIndex = Integer.MIN_VALUE;
+                section = null;
+            }
+            return chunk != null;
+        }
+
+        @Override
+        public int surfaceY(int x, int z) {
+            if (!locateChunk(x, z)) {
+                return minHeight - 1;
+            }
+            return chunk.surfaceY(x & 15, z & 15);
+        }
+
+        @Override
+        public boolean loaded(int x, int z) {
+            return locateChunk(x, z);
+        }
+
+        private boolean locate(int x, int y, int z) {
+            if (!locateChunk(x, z)) {
+                return false;
+            }
+            int index = (y >> 4) - minSectionY;
+            if (index != sectionIndex) {
+                section = chunk.section(index);
+                sectionIndex = index;
+                if (section == null) {
+                    occluding = null;
+                    nonAir = null;
+                    liquid = null;
+                } else {
+                    occluding = section.occluding();
+                    nonAir = section.nonAir();
+                    liquid = section.liquid();
+                }
+            }
+            return true;
+        }
+
+        @Override
+        public int flags(int x, int y, int z) {
+            if (y < minHeight || y >= maxHeight) {
+                return BlockFlags.AIR;
+            }
+            if (!locate(x, y, z) || section == null) {
+                return chunk == null ? BlockFlags.OCCLUDING : BlockFlags.AIR;
+            }
+            int i = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
+            int word = i >>> 6;
+            long bit = 1L << (i & 63);
+            if ((nonAir[word] & bit) == 0) {
+                return BlockFlags.AIR;
+            }
+            int flags = (occluding[word] & bit) != 0 ? BlockFlags.OCCLUDING : BlockFlags.VISIBLE_MEDIA;
+            if ((liquid[word] & bit) != 0) {
+                flags |= BlockFlags.LIQUID;
+            }
+            return flags;
+        }
+
+        @Override
+        public boolean occluding(int x, int y, int z) {
+            if (y < minHeight || y >= maxHeight) {
+                return false;
+            }
+            if (!locate(x, y, z)) {
+                return true;
+            }
+            if (section == null) {
+                return false;
+            }
+            int i = ((y & 15) << 8) | ((z & 15) << 4) | (x & 15);
+            return (occluding[i >>> 6] & (1L << (i & 63))) != 0;
+        }
     }
 
     public boolean isAir(int x, int y, int z) {
         return (flags(x, y, z) & BlockFlags.AIR) != 0;
     }
 
+    /** Highest landscape block Y at the column (water/leaves/logs excluded). */
     public int surfaceY(int x, int z) {
         ChunkData data = chunkAt(x, z);
         if (data == null) {
@@ -140,11 +277,9 @@ public final class WorldData {
         return data.isProtected(x, y, z, surfaceLayers);
     }
 
-    public void applyBlockChange(int x, int y, int z, int stateId) {
+    public ChunkData.BlockUpdate applyBlockChange(int x, int y, int z, int stateId) {
         ChunkData data = chunkAt(x, z);
-        if (data != null) {
-            data.applyBlockChange(x, y, z, stateId);
-        }
+        return data == null ? null : data.applyBlockChange(x, y, z, stateId);
     }
 
     public void invalidateSection(int x, int y, int z) {

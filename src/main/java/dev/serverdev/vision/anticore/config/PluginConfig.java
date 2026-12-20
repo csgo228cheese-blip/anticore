@@ -13,6 +13,7 @@ public record PluginConfig(
         long maxComputeMillisPerTick,
         int workerThreads,
         int persistenceTicks,
+        int maxCachedSections,
         LookAhead lookAhead,
         Resend resend,
         Map<String, Boolean> worlds,

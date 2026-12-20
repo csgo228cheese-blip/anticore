@@ -22,10 +22,12 @@ public final class VisibilityBuffer {
         for (Long key : fresh.keySet()) {
             seen.put(key, now);
         }
-        if (persistenceTicks > 0 && !masks.isEmpty()) {
+        // -1 keeps every explored section for the whole session.
+        if ((persistenceTicks < 0 || persistenceTicks > 0) && !masks.isEmpty()) {
             for (Map.Entry<Long, long[]> entry : masks.entrySet()) {
                 Long stamp = lastSeen.get(entry.getKey());
-                if (stamp == null || now - stamp > persistenceTicks) {
+                if (stamp == null
+                        || (persistenceTicks >= 0 && now - stamp > persistenceTicks)) {
                     continue;
                 }
                 long[] older = entry.getValue();

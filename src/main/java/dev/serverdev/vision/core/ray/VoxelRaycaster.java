@@ -1,6 +1,7 @@
 package dev.serverdev.vision.core.ray;
 
 import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.world.VoxelWorld;
 import dev.serverdev.vision.core.world.WorldData;
 
 /**
@@ -17,15 +18,32 @@ public final class VoxelRaycaster {
         boolean visit(int x, int y, int z, int flags);
     }
 
+    private interface CellFlags {
+        int flags(int x, int y, int z);
+    }
+
     /**
      * Traverses the voxels along a ray. The starting voxel is visited first.
      * The traversal stops at the first occluding block or when {@code maxDist}
      * is exceeded, whichever comes first.
      */
+    public static void trace(VoxelWorld world, double ox, double oy, double oz,
+                             double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxelsImpl(world::flags, ox, oy, oz, dx, dy, dz, maxDist,
+                (x, y, z, flags) -> visitor.visit(x, y, z, flags) && (flags & BlockFlags.OCCLUDING) == 0);
+    }
+
+    /** Fast variant using a cached section probe. */
+    public static void trace(VoxelWorld.Probe probe, double ox, double oy, double oz,
+                             double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxelsImpl(probe::flags, ox, oy, oz, dx, dy, dz, maxDist,
+                (x, y, z, flags) -> visitor.visit(x, y, z, flags) && (flags & BlockFlags.OCCLUDING) == 0);
+    }
+
+    /** Binary-compatible overload for plugins compiled against the WorldData signature. */
     public static void trace(WorldData world, double ox, double oy, double oz,
                              double dx, double dy, double dz, double maxDist, Visitor visitor) {
-        traceVoxels(world, ox, oy, oz, dx, dy, dz, maxDist,
-                (x, y, z, flags) -> visitor.visit(x, y, z, flags) && (flags & BlockFlags.OCCLUDING) == 0);
+        trace((VoxelWorld) world, ox, oy, oz, dx, dy, dz, maxDist, visitor);
     }
 
     /**
@@ -34,12 +52,23 @@ public final class VoxelRaycaster {
      * returns {@code false} or when {@code maxDist} is exceeded.
      *
      * <p>Callers that only need the classic "stop at the first occluder"
-     * behaviour must use {@link #trace(WorldData, double, double, double, double,
+     * behaviour must use {@link #trace(VoxelWorld, double, double, double, double,
      * double, double, double, Visitor)}. This method exists for visibility
-     * backfill, which needs to walk a few voxels past the first hit.</p>
+     * seeding and ore checks, which need to walk past non-occluding cells.</p>
      */
-    public static void traceVoxels(WorldData world, double ox, double oy, double oz,
+    public static void traceVoxels(VoxelWorld world, double ox, double oy, double oz,
                                    double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxelsImpl(world::flags, ox, oy, oz, dx, dy, dz, maxDist, visitor);
+    }
+
+    /** Fast variant using a cached section probe. */
+    public static void traceVoxels(VoxelWorld.Probe probe, double ox, double oy, double oz,
+                                   double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxelsImpl(probe::flags, ox, oy, oz, dx, dy, dz, maxDist, visitor);
+    }
+
+    private static void traceVoxelsImpl(CellFlags source, double ox, double oy, double oz,
+                                        double dx, double dy, double dz, double maxDist, Visitor visitor) {
         double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (len == 0.0) {
             return;
@@ -64,13 +93,14 @@ public final class VoxelRaycaster {
         double tMaxY = dy > 0 ? (y + 1 - oy) / dy : (dy < 0 ? (y - oy) / dy : Double.POSITIVE_INFINITY);
         double tMaxZ = dz > 0 ? (z + 1 - oz) / dz : (dz < 0 ? (z - oz) / dz : Double.POSITIVE_INFINITY);
 
-        int flags = world.flags(x, y, z);
+        int flags = source.flags(x, y, z);
         if (!visitor.visit(x, y, z, flags)) {
             return;
         }
         double t = 0.0;
         int steps = 0;
         int maxSteps = (int) (maxDist * 3.0) + 64;
+
         while (steps++ < maxSteps) {
             if (tMaxX < tMaxY) {
                 if (tMaxX < tMaxZ) {
@@ -103,10 +133,16 @@ public final class VoxelRaycaster {
                 z += stepZ;
                 tMaxZ += tDeltaZ;
             }
-            flags = world.flags(x, y, z);
+            flags = source.flags(x, y, z);
             if (!visitor.visit(x, y, z, flags)) {
                 return;
             }
         }
+    }
+
+    /** Binary-compatible overload for plugins compiled against the WorldData signature. */
+    public static void traceVoxels(WorldData world, double ox, double oy, double oz,
+                                   double dx, double dy, double dz, double maxDist, Visitor visitor) {
+        traceVoxels((VoxelWorld) world, ox, oy, oz, dx, dy, dz, maxDist, visitor);
     }
 }

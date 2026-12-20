@@ -60,6 +60,7 @@ public final class AntiCorePlugin extends JavaPlugin {
             return;
         }
         startRuntime();
+        dev.serverdev.vision.anticore.diag.UpdateChecker.check(this, "csgo228cheese-blip/AntiCore");
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event ->
                 event.registrar().register("anticore", List.of("acore"), new AntiCoreCommand(this)));
     }
@@ -67,6 +68,11 @@ public final class AntiCorePlugin extends JavaPlugin {
     @Override
     public void onDisable() {
         stopRuntime();
+        if (api != null) {
+            getServer().getServicesManager().unregister(AntiCoreApi.class, api);
+            getServer().getServicesManager().unregister(VisionService.class, api);
+            api = null;
+        }
     }
 
     private void startRuntime() {
@@ -76,10 +82,15 @@ public final class AntiCorePlugin extends JavaPlugin {
         clientVersion = PacketEvents.getAPI().getServerManager().getVersion().toClientVersion();
         worlds = new WorldCache(clientVersion);
         visibility = new VisibilityService(this, worlds, layers, config);
-        api = new AntiCoreApiImpl(this, worlds, visibility, layers);
-
-        getServer().getServicesManager().register(AntiCoreApi.class, api, this, ServicePriority.Normal);
-        getServer().getServicesManager().register(VisionService.class, api, this, ServicePriority.Normal);
+        if (api == null) {
+            api = new AntiCoreApiImpl(this, worlds, visibility, layers);
+            getServer().getServicesManager().register(AntiCoreApi.class, api, this, ServicePriority.Normal);
+            getServer().getServicesManager().register(VisionService.class, api, this, ServicePriority.Normal);
+        } else {
+            // Keep the service object: consumers cache the reference they loaded
+            // on enable and would otherwise keep the cleared pre-reload cache.
+            api.rebind(worlds, visibility);
+        }
         getServer().getPluginManager().registerEvents(sessionListener = new SessionListener(this), this);
 
         chunkListener = new ChunkPacketListener(this);
@@ -96,7 +107,6 @@ public final class AntiCorePlugin extends JavaPlugin {
         }, 1L, 1L);
         getLogger().info("AntiCore enabled (workers=" + config.workerThreads()
                 + ", reveal-radius=" + config.visibility().revealRadius()
-                + ", ray-count=" + config.visibility().rayCount()
                 + ", look-ahead=" + config.lookAhead().enabled() + ")");
     }
 
@@ -120,11 +130,6 @@ public final class AntiCorePlugin extends JavaPlugin {
         if (worlds != null) {
             worlds.clear();
             worlds = null;
-        }
-        if (api != null) {
-            getServer().getServicesManager().unregister(AntiCoreApi.class, api);
-            getServer().getServicesManager().unregister(VisionService.class, api);
-            api = null;
         }
         chunkListener = null;
     }

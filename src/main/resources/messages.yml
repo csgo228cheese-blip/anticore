@@ -5,6 +5,13 @@ command:
   status:
     header: "<aqua>AntiCore status"
     line: "<gray><key>:</gray> <white><value>"
-  unknown: "<red>Unknown subcommand. Use /anticore status|reload|debug."
+  help:
+    - "<gray>AntiCore commands:</gray>"
+    - "<white>/anticore status</white> <dark_gray>-</dark_gray> runtime and cache overview"
+    - "<white>/anticore stats</white> <dark_gray>-</dark_gray> cache, workers and timing counters"
+    - "<white>/anticore check <player> <x> <y> <z></white> <dark_gray>-</dark_gray> inspect flags and visibility"
+    - "<white>/anticore reload</white> <dark_gray>-</dark_gray> reload config and messages"
+    - "<white>/anticore debug</white> <dark_gray>-</dark_gray> toggle debug logging"
+  unknown: "<red>Unknown subcommand. Use <white>/anticore help</white>."
   debug-on: "<green>Debug logging enabled."
   debug-off: "<yellow>Debug logging disabled."

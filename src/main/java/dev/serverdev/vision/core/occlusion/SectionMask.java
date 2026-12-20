@@ -71,5 +71,64 @@ public final class SectionMask {
         for (long l : bits) c += Long.bitCount(l);
         return c;
     }
+
+    /**
+     * Returns a copy of this mask with one block replaced. Used for single
+     * block-change invalidation so a 4096-block section rebuild is not needed.
+     */
+    public SectionMask withBlock(int index, boolean full, VoxelBox[] boxes) {
+        long[] newBits = bits;
+        if (full) {
+            if (newBits == null) {
+                newBits = new long[64];
+            } else {
+                newBits = newBits.clone();
+            }
+            newBits[index >>> 6] |= 1L << (index & 63);
+        } else if (newBits != null) {
+            newBits = newBits.clone();
+            newBits[index >>> 6] &= ~(1L << (index & 63));
+        }
+        int n = partialKeys.length;
+        int existing = -1;
+        for (int i = 0; i < n; i++) {
+            if (partialKeys[i] == index) {
+                existing = i;
+                break;
+            }
+        }
+        if (boxes == null || boxes.length == 0) {
+            if (existing < 0) {
+                return new SectionMask(newBits, partialKeys, partialBoxes);
+            }
+            int[] keys = new int[n - 1];
+            VoxelBox[][] boxArr = new VoxelBox[n - 1][];
+            for (int i = 0, o = 0; i < n; i++) {
+                if (i == existing) continue;
+                keys[o] = partialKeys[i];
+                boxArr[o] = partialBoxes[i];
+                o++;
+            }
+            return new SectionMask(newBits, keys, boxArr);
+        }
+        if (existing >= 0) {
+            VoxelBox[][] boxArr = partialBoxes.clone();
+            boxArr[existing] = boxes;
+            return new SectionMask(newBits, partialKeys, boxArr);
+        }
+        int insert = 0;
+        while (insert < n && partialKeys[insert] < index) {
+            insert++;
+        }
+        int[] keys = new int[n + 1];
+        VoxelBox[][] boxArr = new VoxelBox[n + 1][];
+        System.arraycopy(partialKeys, 0, keys, 0, insert);
+        System.arraycopy(partialBoxes, 0, boxArr, 0, insert);
+        keys[insert] = index;
+        boxArr[insert] = boxes;
+        System.arraycopy(partialKeys, insert, keys, insert + 1, n - insert);
+        System.arraycopy(partialBoxes, insert, boxArr, insert + 1, n - insert);
+        return new SectionMask(newBits, keys, boxArr);
+    }
 }
 

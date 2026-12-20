@@ -2,7 +2,7 @@ name: AntiCore
 version: '${project.version}'
 main: dev.serverdev.vision.anticore.AntiCorePlugin
 api-version: '1.21'
-description: Shared terrain, ray tracing and visibility core for the ServerDev vision stack.
+description: Shared terrain, line-of-sight visibility and occlusion core for the ServerDev vision stack.
 authors: [ServerDev]
 dependencies:
   server:
@@ -12,5 +12,30 @@ dependencies:
       join-classpath: true
 permissions:
   anticore.admin:
-    description: Allows reloading and inspecting AntiCore.
+    description: Full AntiCore administration (all command nodes).
+    default: op
+    children:
+      anticore.command.help: true
+      anticore.command.status: true
+      anticore.command.stats: true
+      anticore.command.reload: true
+      anticore.command.check: true
+      anticore.command.debug: true
+  anticore.command.help:
+    description: Show the AntiCore command list.
+    default: op
+  anticore.command.status:
+    description: Show AntiCore runtime status.
+    default: op
+  anticore.command.stats:
+    description: Show AntiCore cache and worker statistics.
+    default: op
+  anticore.command.reload:
+    description: Reload AntiCore config and messages.
+    default: op
+  anticore.command.check:
+    description: Inspect visibility/surface flags at a position.
+    default: op
+  anticore.command.debug:
+    description: Toggle AntiCore debug logging.
     default: op

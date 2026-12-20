@@ -19,6 +19,22 @@ public final class BlockFlags {
     public static final int NATURAL = 1 << 4;
     /** The block is a fluid that renders opaque enough to stop sight (lava). */
     public static final int OPAQUE_FLUID = 1 << 5;
+    /**
+     * The block is solid landscape: it defines the terrain surface of its
+     * column. Water, leaves, logs and other tree parts are deliberately not
+     * landscape so a canopy or an ocean never hides the ground below it.
+     */
+    public static final int LANDSCAPE = 1 << 6;
+    /** The block is part of a tree (leaves, log, wood, giant mushroom, ...). */
+    public static final int TREE = 1 << 7;
+    /** The block is water or a bubble column (not lava). */
+    public static final int WATER = 1 << 8;
+    /**
+     * Natural terrain material (stone variants, dirt, sand, gravel, water, ...).
+     * Hidden terrain keeps its original block type so mines do not turn into a
+     * uniform grey stone wall; only air and non-terrain blocks are replaced.
+     */
+    public static final int TERRAIN = 1 << 9;
 
     private BlockFlags() {
     }
@@ -41,5 +57,21 @@ public final class BlockFlags {
 
     public static boolean isNatural(int flags) {
         return (flags & NATURAL) != 0;
+    }
+
+    public static boolean isLandscape(int flags) {
+        return (flags & LANDSCAPE) != 0;
+    }
+
+    public static boolean isTree(int flags) {
+        return (flags & TREE) != 0;
+    }
+
+    public static boolean isWater(int flags) {
+        return (flags & WATER) != 0;
+    }
+
+    public static boolean isTerrain(int flags) {
+        return (flags & TERRAIN) != 0;
     }
 }

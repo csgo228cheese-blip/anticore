@@ -3,24 +3,20 @@ package dev.serverdev.vision.core.visibility;
 /**
  * Tuning knobs for the visibility computation.
  *
- * @param revealRadius   maximum distance (blocks) a ray may reveal
- * @param nearRadius     radius of the flood-fill that guarantees the player's
- *                       own tunnel / immediate surroundings are walkable
- * @param dilationRadius radius around the eye where sampled air is expanded by
- *                       one voxel, widening thin ray paths to the tunnel
- *                       cross-section
- * @param rayCount       number of spherical directions sampled per update
- * @param backfillDepth  number of voxels behind the first occluding block along
- *                       each ray that are also kept real (0 disables the backfill).
- *                       This is the mining safety buffer: the block a player is
- *                       about to dig into is already real terrain instead of the
- *                       replacer material.
+ * @param revealRadius   radius (blocks) of the connected-volume sphere
+ * @param nearRadius     legacy ray setting, kept for config compatibility
+ * @param dilationRadius legacy ray setting, kept for config compatibility
+ * @param rayCount       legacy ray setting, kept for config compatibility
+ * @param backfillDepth  legacy ray setting, kept for config compatibility
  */
 public record VisibilitySettings(double revealRadius, double nearRadius, double dilationRadius,
                                  int rayCount, int backfillDepth) {
     public VisibilitySettings {
         if (revealRadius < 8.0) {
             revealRadius = 8.0;
+        }
+        if (revealRadius > 128.0) {
+            revealRadius = 128.0;
         }
         if (nearRadius < 1.0) {
             nearRadius = 1.0;
