@@ -110,7 +110,10 @@ public final class AntiCorePlugin extends JavaPlugin {
         }, 1L, 1L);
         getLogger().info("AntiCore enabled (workers=" + config.workerThreads()
                 + ", reveal-radius=" + config.visibility().revealRadius()
-                + ", look-ahead=" + config.lookAhead().enabled() + ")");
+                + ", prediction-depth=" + config.visibility().prediction().depth()
+                + ", threshold=" + config.movementThreshold()
+                + ", look-ahead=" + config.lookAhead().enabled()
+                + " (" + config.lookAhead().ticks() + "t/" + config.lookAhead().maxBlocks() + "b))");
     }
 
     private void stopRuntime() {

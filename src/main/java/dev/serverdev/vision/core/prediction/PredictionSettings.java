@@ -9,8 +9,12 @@ package dev.serverdev.vision.core.prediction;
  * @param maxCells  hard cap on cells revealed by one prediction shell
  */
 public record PredictionSettings(boolean enabled, int depth, double eyeRadius, int maxCells) {
-    /** Defaults used by the visibility stack (slightly deeper than the original depth-8 shell). */
-    public static final PredictionSettings DEFAULT = new PredictionSettings(true, 10, 48.0, 12288);
+    /**
+     * Defaults used by the visibility stack: a deeper shell that covers a full
+     * mine corner and corridor turn without pushing the reveal far across the
+     * loaded view distance.
+     */
+    public static final PredictionSettings DEFAULT = new PredictionSettings(true, 20, 64.0, 24576);
 
     public PredictionSettings {
         if (depth < 1) {

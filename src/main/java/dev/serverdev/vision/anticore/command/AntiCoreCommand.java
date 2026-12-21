@@ -79,6 +79,7 @@ public final class AntiCoreCommand implements BasicCommand {
                 + " skipped-missing=" + plugin.visibility().resendSkippedMissingColumn()
                 + " initial=" + plugin.visibility().initialSendCount());
         line(sender, "reasons", plugin.visibility().computeReasons());
+        line(sender, "look-ahead", plugin.visibility().lookAheadStats());
         var cache = plugin.visibility().sharedCacheStats();
         line(sender, "shared visibility cache", cache.enabled()
                 ? "entries=" + cache.entries() + "/" + cache.maxEntries()

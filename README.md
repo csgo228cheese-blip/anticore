@@ -42,7 +42,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
   surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
-* **Look-ahead** - optional second pass at the extrapolated position; disabled by default.
+* **Look-ahead and prediction** - a bounded corner shell expands visible air through open cells
+  (default depth 20, eye radius 64, 24576 cells). In addition, the movement look-ahead pass
+  extrapolates the eye along sampled velocity (default 15 ticks, capped at 12 blocks), checks the
+  path for walls/unloaded chunks, and runs a second line-of-sight pass at that future eye. Its
+  cells are merged as media only, so they never seed normal passes or leak through walls.
 * **Persistence** - sections stay revealed for the session by default (`persistence-ticks: -1`), so
   returning through a known tunnel never pops the fill back in.
 * **Shared visibility cache** - completed snapshots from a fresh single-eye pass are kept in a
@@ -81,7 +85,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.6.0.jar`.
+The plugin is written to `target/AntiCore-1.7.0.jar`.
 
 ```bash
 mvn test
@@ -90,12 +94,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.6.0.jar` in `plugins/`.
+2. Put `AntiCore-1.7.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.6.0`).
+`com.github.csgo228cheese-blip:anticore:1.7.0`).
 
 ## Configuration
 
@@ -105,9 +109,9 @@ compile against this artifact (`provided` scope, published through JitPack as
 |---|---|---|
 | `enabled` | `true` | Master switch for terrain caching and visibility |
 | `visibility.reveal-radius` | `64` | Legacy radius key; the line-of-sight pass uses the loaded view distance |
-| `visibility.ray-count` | `8192` | Seed rays used when the eye is above the surface or in a liquid |
-| `visibility.update-interval-ticks` | `4` | Minimum interval between recomputations |
-| `visibility.movement-threshold` | `2.0` | Movement in blocks that restarts the line-of-sight pass |
+| `visibility.ray-count` | `4096` | Seed rays used when the eye is above the surface or in a liquid |
+| `visibility.update-interval-ticks` | `2` | Minimum interval between recomputations of a moving player |
+| `visibility.movement-threshold` | `0.25` | Movement in blocks that restarts the line-of-sight pass |
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
 | `visibility.worker-threads` | `2` | Async visibility workers (0 = main thread, capped at cores / 2) |
 | `visibility.persistence-ticks` | `-1` | How long explored sections stay revealed (-1 = whole session) |
@@ -115,20 +119,23 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.shared-cache.max-entries` | `32` | Bounded LRU shared snapshots (0 disables storage) |
 | `visibility.shared-cache.cell-size` | `1.0` | Eye cell size in blocks used as the shared-cache key |
 | `visibility.prediction.enabled` | `true` | Bounded corner-prediction shell around visible air |
-| `visibility.prediction.depth` | `10` | Maximum graph distance through open cells from visible air |
-| `visibility.prediction.eye-radius` | `48.0` | Maximum distance of a predicted cell from the eye |
-| `visibility.prediction.max-cells` | `12288` | Per-pass cap on predicted cells |
-| `visibility.look-ahead.enabled` | `false` | Optional extra pass at the extrapolated position |
-| `visibility.look-ahead.ticks` | `10` | Extrapolation in ticks |
-| `visibility.look-ahead.max-blocks` | `8` | Extrapolation distance cap |
-| `resend.max-chunks-per-tick` | `4` | Global resend budget |
+| `visibility.prediction.depth` | `20` | Maximum graph distance through open cells from visible air |
+| `visibility.prediction.eye-radius` | `64.0` | Maximum distance of a predicted cell from the eye |
+| `visibility.prediction.max-cells` | `24576` | Per-pass cap on predicted cells |
+| `visibility.look-ahead.enabled` | `true` | Extra line-of-sight pass at the velocity-extrapolated eye |
+| `visibility.look-ahead.ticks` | `15` | Extrapolation in ticks |
+| `visibility.look-ahead.max-blocks` | `12.0` | Extrapolation distance cap |
+| `visibility.look-ahead.ray-count` | `512` | Seed rays when the extrapolated eye is above the surface or in a liquid |
+| `resend.max-chunks-per-tick` | `16` | Global resend budget |
 | `resend.min-changed-blocks` | `1` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
-| `resend.max-chunks-per-update` | `256` | Maximum chunks queued from one update |
+| `resend.max-chunks-per-update` | `512` | Maximum chunks queued from one update |
 | `entity-info.spoof-visible` | `true` | Replace visible players' equipment counts/enchantments, health/absorption and spoofable attributes with deterministic decoys |
 
-Legacy keys `visibility.near-radius`, `visibility.dilation-radius`, `visibility.backfill-depth` and
-`visibility.look-ahead.ray-count` are still parsed for old configs but do not change the line-of-sight
-reveal.
+Legacy keys `visibility.near-radius`, `visibility.dilation-radius` and
+`visibility.backfill-depth` are still parsed for old configs but do not change the line-of-sight
+reveal. A `config-version: 2` file is migrated in memory: old default values are upgraded to the
+v3 defaults above while comments and explicit custom values stay untouched.
+
 | `worlds.<name>` | `true` | Per-world switch |
 | `debug` | `false` | Verbose per-chunk/resend logging |
 
@@ -185,8 +192,10 @@ helpers for layers that replace blocks. The `VisionService` interface is also re
 line-of-sight queries.
 
 The reusable corner-prediction module lives in
-`dev.serverdev.vision.core.prediction` (`Prediction`, `PredictionSettings`) and has no dependency on
-Bukkit or the visibility state. Other plugins can drive it with their own `Prediction.Target`:
+`dev.serverdev.vision.core.prediction` (`Prediction`, `PredictionSettings`, `MovementLookAhead`) and
+has no dependency on Bukkit or the visibility state. `MovementLookAhead.predict(...)` extrapolates
+an eye along a velocity vector with a max-blocks cap and rejects occluded/unloaded paths. Other
+plugins can drive the shell with their own `Prediction.Target`:
 
 ```java
 Prediction.Shell shell = new Prediction.Shell();

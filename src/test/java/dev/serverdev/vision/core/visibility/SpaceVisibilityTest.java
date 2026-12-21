@@ -1,6 +1,7 @@
 package dev.serverdev.vision.core.visibility;
 
 import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.prediction.PredictionSettings;
 import dev.serverdev.vision.core.ray.RayDirections;
 import dev.serverdev.vision.core.world.VoxelWorld;
 import org.junit.jupiter.api.Test;
@@ -129,6 +130,21 @@ class SpaceVisibilityTest {
             long deadline = System.nanoTime() + 200_000_000L;
             result = SpaceVisibility.expand(world, state, eyeX, eyeY, eyeZ, deadline,
                     250_000, rays, rayCount, 256.0, 2.0);
+            guard++;
+        } while (result.incomplete() && guard < 10_000);
+        assertFalse(result.incomplete(), "pass did not complete");
+        return result;
+    }
+
+    private static SpaceVisibility.Result runToCompletion(VoxelWorld world, SpaceVisibility.State state,
+                                                          double eyeX, double eyeY, double eyeZ,
+                                                          PredictionSettings prediction) {
+        SpaceVisibility.Result result;
+        int guard = 0;
+        do {
+            long deadline = System.nanoTime() + 200_000_000L;
+            result = SpaceVisibility.expand(world, state, eyeX, eyeY, eyeZ, deadline,
+                    250_000, null, 0, 256.0, 2.0, SpaceVisibility.DEFAULT_MAX_SECTIONS, prediction);
             guard++;
         } while (result.incomplete() && guard < 10_000);
         assertFalse(result.incomplete(), "pass did not complete");
@@ -421,10 +437,74 @@ class SpaceVisibilityTest {
         SpaceVisibility.State state = new SpaceVisibility.State();
         SpaceVisibility.Result result = runToCompletion(world, state, 8.5, 16.62, 16.5, null, 0);
         PlayerVisibility visibility = visibilityOf(result);
-        assertTrue(visibility.isVisible(13, 16, 6),
-                "prediction reveals a corner cell within the deeper default shell");
-        assertFalse(visibility.isVisible(13, 16, 4),
-                "prediction must stop at its bounded depth");
+        assertTrue(visibility.isVisible(13, 16, 4),
+                "the deeper default shell reaches around the corner");
+
+        SpaceVisibility.State shallowState = new SpaceVisibility.State();
+        SpaceVisibility.Result shallow = runToCompletion(world, shallowState, 8.5, 16.62, 16.5,
+                new PredictionSettings(true, 10, 48.0, 12288));
+        PlayerVisibility shallowVisibility = visibilityOf(shallow);
+        assertTrue(shallowVisibility.isVisible(13, 16, 6),
+                "a shallow shell still reveals the immediate corner");
+        assertFalse(shallowVisibility.isVisible(13, 16, 4),
+                "the shell obeys its configured depth");
+    }
+
+    @Test
+    void mergeMediaAddsLookAheadCellsWithoutSeedingLaterPasses() {
+        GridWorld world = new GridWorld(48, 33, 33, 31);
+        for (int x = 0; x < 48; x++) {
+            for (int y = 0; y < 33; y++) {
+                for (int z = 0; z < 33; z++) {
+                    world.solid(x, y, z);
+                }
+            }
+        }
+        // Room A (visible from the current eye), wall, room B (future eye),
+        // wall, room C (must stay hidden even after room B is merged).
+        for (int x = 5; x <= 10; x++) {
+            for (int y = 14; y <= 18; y++) {
+                for (int z = 14; z <= 18; z++) {
+                    world.set(x, y, z, AIR);
+                }
+            }
+        }
+        for (int x = 19; x <= 26; x++) {
+            for (int y = 14; y <= 18; y++) {
+                for (int z = 14; z <= 18; z++) {
+                    world.set(x, y, z, AIR);
+                }
+            }
+        }
+        for (int x = 35; x <= 40; x++) {
+            for (int y = 14; y <= 18; y++) {
+                for (int z = 14; z <= 18; z++) {
+                    world.set(x, y, z, AIR);
+                }
+            }
+        }
+        PredictionSettings noShell = new PredictionSettings(false, 10, 48.0, 12288);
+        SpaceVisibility.State main = new SpaceVisibility.State();
+        SpaceVisibility.Result base = runToCompletion(world, main, 7.5, 16.62, 16.5, noShell);
+        PlayerVisibility before = visibilityOf(base);
+        assertTrue(before.isVisible(7, 16, 16));
+        assertFalse(before.isVisible(24, 16, 16), "room B starts hidden");
+        assertFalse(before.isVisible(37, 16, 16), "room C starts hidden");
+
+        SpaceVisibility.State ahead = new SpaceVisibility.State();
+        SpaceVisibility.Result future = runToCompletion(world, ahead, 24.5, 16.62, 16.5, noShell);
+        SpaceVisibility.Result merged = SpaceVisibility.mergeMedia(main, base, future.masks());
+        PlayerVisibility afterMerge = visibilityOf(merged);
+        assertTrue(afterMerge.isVisible(24, 16, 16), "look-ahead media reaches the future room");
+        assertFalse(afterMerge.isVisible(37, 16, 16), "look-ahead pass must not see through real walls");
+        assertFalse(merged.cacheable(), "a velocity-dependent merge must not be cached");
+        assertTrue(merged.changedSections().length > 0, "merged sections must be reported changed");
+
+        SpaceVisibility.Result next = runToCompletion(world, main, 7.5, 16.62, 16.5, noShell);
+        PlayerVisibility after = visibilityOf(next);
+        assertTrue(after.isVisible(24, 16, 16), "merged media persists in the explored snapshot");
+        assertFalse(after.isVisible(37, 16, 16),
+                "merged media must not seed expansion into a hidden room behind it");
     }
 
     @Test

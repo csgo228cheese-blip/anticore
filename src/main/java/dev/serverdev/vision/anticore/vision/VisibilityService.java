@@ -15,6 +15,8 @@ import dev.serverdev.vision.anticore.mask.LayerRegistry;
 import dev.serverdev.vision.anticore.packet.PacketGuard;
 import dev.serverdev.vision.anticore.world.WorldCache;
 import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.prediction.MovementLookAhead;
+import dev.serverdev.vision.core.prediction.PredictionSettings;
 import dev.serverdev.vision.core.visibility.PlayerVisibility;
 import dev.serverdev.vision.core.visibility.SharedVisibilityCache;
 import dev.serverdev.vision.core.visibility.SpaceVisibility;
@@ -73,6 +75,8 @@ public final class VisibilityService {
          * state is created lazily only when this player needs a private pass.
          */
         volatile SpaceVisibility.State space;
+        /** Reused scratch state for the movement look-ahead pass; owned by one worker. */
+        SpaceVisibility.State lookAheadSpace;
         boolean spaceIncomplete;
         /** Sections changed by unpublished partial passes of the current pass. */
         final Set<Long> pendingChanged = new HashSet<>();
@@ -161,6 +165,10 @@ public final class VisibilityService {
     private final LongAdder initialSendCount = new LongAdder();
     private final LongAdder resendNanos = new LongAdder();
     private final LongAdder resendSkippedMissingColumn = new LongAdder();
+    private final LongAdder lookAheadRuns = new LongAdder();
+    private final LongAdder lookAheadMerges = new LongAdder();
+    private final LongAdder lookAheadNanos = new LongAdder();
+    private static final long LOOK_AHEAD_BUDGET_NANOS = 12_000_000L;
 
     public VisibilityService(AntiCorePlugin plugin, WorldCache worlds, LayerRegistry layers, PluginConfig config) {
         this.plugin = plugin;
@@ -196,10 +204,11 @@ public final class VisibilityService {
         VisibilitySettings visibility = config.visibility();
         this.engine = new VisibilityEngine(visibility);
         PluginConfig.LookAhead lookAhead = config.lookAhead();
+        PredictionSettings p = visibility.prediction();
+        PredictionSettings noCornerShell = new PredictionSettings(false, p.depth(), p.eyeRadius(), p.maxCells());
         this.lookAheadEngine = lookAhead.enabled()
                 ? new VisibilityEngine(new VisibilitySettings(visibility.revealRadius(), visibility.nearRadius(),
-                visibility.dilationRadius(), lookAhead.rayCount(), visibility.backfillDepth(),
-                visibility.prediction()))
+                visibility.dilationRadius(), lookAhead.rayCount(), visibility.backfillDepth(), noCornerShell))
                 : null;
     }
 
@@ -228,6 +237,7 @@ public final class VisibilityService {
         runtime.previousEyeY = 0.0;
         runtime.previousEyeZ = 0.0;
         runtime.space = null;
+        runtime.lookAheadSpace = null;
         runtime.spaceIncomplete = false;
         runtime.dirty = true;
         runtime.fullDiff = false;
@@ -278,6 +288,11 @@ public final class VisibilityService {
         runtime.joining = false;
         runtime.holdEnded = false;
         runtime.spaceIncomplete = false;
+        runtime.lookAheadSpace = null;
+        runtime.velX = 0.0;
+        runtime.velY = 0.0;
+        runtime.velZ = 0.0;
+        runtime.sampleTick = Long.MIN_VALUE;
         runtime.heldChunks.clear();
         runtime.heldColumns.clear();
         runtime.initialQueue.clear();
@@ -296,6 +311,7 @@ public final class VisibilityService {
         runtime.inFlight = false;
         runtime.buffer.clear();
         runtime.space = null;
+        runtime.lookAheadSpace = null;
         runtime.spaceIncomplete = false;
         runtime.previous = Map.of();
         runtime.pendingChanged.clear();
@@ -523,10 +539,16 @@ public final class VisibilityService {
             }
         }
         final SpaceVisibility.State passSpace = space;
+        SpaceVisibility.State lookAheadSpace = lookAheadEngine == null ? null : runtime.lookAheadSpace;
+        if (lookAheadEngine != null && lookAheadSpace == null) {
+            lookAheadSpace = new SpaceVisibility.State();
+            runtime.lookAheadSpace = lookAheadSpace;
+        }
+        final SpaceVisibility.State passLookAhead = lookAheadSpace;
         if (workers == null) {
             Computed computed;
             try {
-                computed = compute(playerId, generation, data, passSpace, eyeX, eyeY, eyeZ, yaw, pitch,
+                computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ, yaw, pitch,
                         velX, velY, velZ, System.nanoTime() + 80_000_000L);
             } catch (RuntimeException | Error error) {
                 releaseClaim(runtime);
@@ -544,8 +566,8 @@ public final class VisibilityService {
                 long workerDeadline = System.nanoTime() + 80_000_000L;
                 Computed computed;
                 try {
-                    computed = compute(playerId, generation, data, passSpace, eyeX, eyeY, eyeZ, yaw, pitch,
-                            velX, velY, velZ, workerDeadline);
+                    computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ,
+                            yaw, pitch, velX, velY, velZ, workerDeadline);
                 } catch (Throwable error) {
                     computed = new Computed(playerId, generation, Map.of(), new long[0], false,
                             eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error, false, false, false);
@@ -608,12 +630,16 @@ public final class VisibilityService {
     }
 
     private Computed compute(UUID playerId, long generation, WorldData data, SpaceVisibility.State space,
-                             double eyeX, double eyeY, double eyeZ, float yaw, float pitch,
-                             double velX, double velY, double velZ, long deadline) {
+                             SpaceVisibility.State lookAheadSpace, double eyeX, double eyeY, double eyeZ,
+                             float yaw, float pitch, double velX, double velY, double velZ, long deadline) {
         long start = System.nanoTime();
         long terrainVersion = data.visibilityVersion();
         SpaceVisibility.Result result = engine.computeSpace(data, space, eyeX, eyeY, eyeZ,
                 config.movementThreshold(), deadline, config.maxCachedSections());
+        if (result.passComplete() && !result.incomplete()) {
+            result = mergeLookAhead(data, space, lookAheadSpace, result, eyeX, eyeY, eyeZ,
+                    velX, velY, velZ);
+        }
         Map<Long, long[]> masks = result.masks();
         boolean cacheReady = false;
         if (result.passComplete() && result.cacheable() && sharedCache.storing()) {
@@ -627,6 +653,43 @@ public final class VisibilityService {
         return new Computed(playerId, generation, masks, result.changedSections(),
                 result.passComplete(), eyeX, eyeY, eyeZ, yaw, pitch, System.nanoTime() - start,
                 result.incomplete(), null, false, result.cacheable(), cacheReady);
+    }
+
+    /**
+     * Runs a second line-of-sight pass at the velocity-extrapolated eye and
+     * merges its media into the normal snapshot. The merge never touches the
+     * core expansion set and the bounded look-ahead budget skips a prediction
+     * rather than delaying the normal publish.
+     */
+    private SpaceVisibility.Result mergeLookAhead(WorldData data, SpaceVisibility.State space,
+                                                  SpaceVisibility.State lookAheadSpace,
+                                                  SpaceVisibility.Result base,
+                                                  double eyeX, double eyeY, double eyeZ,
+                                                  double velX, double velY, double velZ) {
+        PluginConfig.LookAhead lookAhead = config.lookAhead();
+        if (!lookAhead.enabled() || lookAheadEngine == null || lookAheadSpace == null) {
+            return base;
+        }
+        MovementLookAhead.Eye predicted = MovementLookAhead.predict(data, eyeX, eyeY, eyeZ,
+                velX, velY, velZ, lookAhead.ticks(), lookAhead.maxBlocks());
+        if (predicted == null) {
+            return base;
+        }
+        long lookStart = System.nanoTime();
+        lookAheadSpace.clear();
+        SpaceVisibility.Result ahead = lookAheadEngine.computeSpace(data, lookAheadSpace,
+                predicted.x(), predicted.y(), predicted.z(), config.movementThreshold(),
+                lookStart + LOOK_AHEAD_BUDGET_NANOS, config.maxCachedSections());
+        lookAheadRuns.increment();
+        lookAheadNanos.add(System.nanoTime() - lookStart);
+        if (!ahead.passComplete() || ahead.incomplete() || ahead.masks().isEmpty()) {
+            return base;
+        }
+        SpaceVisibility.Result merged = SpaceVisibility.mergeMedia(space, base, ahead.masks());
+        if (merged != base) {
+            lookAheadMerges.increment();
+        }
+        return merged;
     }
 
     private static Map<Long, long[]> merge(Map<Long, long[]> base, Map<Long, long[]> extra) {
@@ -1144,6 +1207,13 @@ public final class VisibilityService {
     public String computeReasons() {
         return "dirty=" + dirtyComputes.sum() + " moved=" + movedComputes.sum()
                 + " blockCalls=" + blockChangeCalls.sum() + " scheduled=" + scheduledChunks.sum();
+    }
+
+    public String lookAheadStats() {
+        long runs = lookAheadRuns.sum();
+        double avg = runs == 0 ? 0.0 : lookAheadNanos.sum() / 1_000_000.0 / runs;
+        return "runs=" + runs + " merges=" + lookAheadMerges.sum()
+                + " avg=" + String.format("%.3f", avg) + "ms";
     }
 
     public int workerThreads() {

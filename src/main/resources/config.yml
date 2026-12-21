@@ -1,6 +1,6 @@
 # AntiCore configuration
 # config-version is managed by the plugin. Do not change it manually.
-config-version: 2
+config-version: 3
 
 # Messages locale: en_EN (default) or ru_RU. Uses messages.yml / messages_ru_RU.yml.
 language: en_EN
@@ -31,10 +31,13 @@ visibility:
   # The volume fill runs on top of these seeds; upward rays are skipped for
   # above-surface eyes because they can never reach a maskable cell.
   ray-count: 4096
-  # How often a player's visibility is recomputed.
-  update-interval-ticks: 4
-  # Moving less than this keeps the previous visibility snapshot.
-  movement-threshold: 2.0
+  # Minimum interval between a moving player's visibility recomputes.
+  # 2 ticks = 10 Hz, fast enough that corner reveals feel immediate.
+  update-interval-ticks: 2
+  # Moving less than this keeps the previous visibility snapshot. 0.25 blocks
+  # lets a walking/sprinting player recompute at every interval above while
+  # still filtering standing-still jitter.
+  movement-threshold: 0.25
   # Soft per-tick budget for visibility work on the main thread.
   # Worker threads do the expensive part asynchronously; this budget only
   # bounds scheduling and publishing.
@@ -69,22 +72,28 @@ visibility:
   # without leaking through walls or cascading across later passes.
   prediction:
     enabled: true
-    # Maximum graph distance through open cells from visible air.
-    depth: 10
+    # Maximum graph distance through open cells from visible air. Deeper
+    # shells cover a full corner and corridor turn instead of popping in just
+    # past the next junction.
+    depth: 20
     # Maximum distance in blocks from the eye to a predicted cell.
-    eye-radius: 48.0
+    eye-radius: 64.0
     # Hard cap on cells revealed by one prediction shell.
-    max-cells: 12288
+    max-cells: 24576
 
-  # Pre-reveal the sphere the player is about to enter. The look-ahead pass
-  # evaluates a second sphere at the extrapolated position, so chunk resends
-  # finish before the player arrives.
+  # Movement look-ahead: evaluate a second line-of-sight pass at the eye
+  # extrapolated along the player's sampled velocity and merge what it sees as
+  # non-core media. This pre-reveals tunnels around the corner the player is
+  # running toward without seeding future normal passes.
   look-ahead:
-    enabled: false
+    enabled: true
     # Extrapolation distance in ticks (20 ticks = 1 second).
-    ticks: 10
+    ticks: 15
     # Hard cap on the extrapolated distance in blocks.
-    max-blocks: 8
+    max-blocks: 12.0
+    # Fibonacci ray directions used only when the extrapolated eye is outside
+    # the hideable volume (above the surface or inside a liquid).
+    ray-count: 512
 
 # Chunk resends after a visibility change.
 resend:

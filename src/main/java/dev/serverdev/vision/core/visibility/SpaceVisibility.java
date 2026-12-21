@@ -11,7 +11,9 @@ import dev.serverdev.vision.core.world.VoxelWorld;
 
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 /**
@@ -211,6 +213,112 @@ public final class SpaceVisibility {
             return expandLocked(world, state, eyeX, eyeY, eyeZ, deadlineNanos, maxVisits,
                     rayDirections, rayCount, rayDistance, restartDistance, Math.max(1, maxSections),
                     predictionSettings == null ? PredictionSettings.DEFAULT : predictionSettings);
+        }
+    }
+
+    /**
+     * Merges look-ahead media into a completed state snapshot.
+     *
+     * <p>Look-ahead cells are revealed as media only: they must never enter the
+     * core expansion set, otherwise a future-eye prediction could seed the
+     * player's next normal pass and leak terrain behind real walls. Sections
+     * changed by the merge are returned in {@link Result#changedSections()} and
+     * the resulting snapshot is marked non-cacheable because it depends on the
+     * player's current velocity.</p>
+     *
+     * @param state player state whose masks receive the media
+     * @param base  completed result produced by the normal pass
+     * @param extra masks produced by the look-ahead pass
+     * @return a fresh snapshot including both, or {@code base} when nothing changed
+     */
+    public static Result mergeMedia(State state, Result base, Map<Long, long[]> extra) {
+        if (state == null || base == null || !base.passComplete() || base.incomplete()
+                || extra == null || extra.isEmpty()) {
+            return base;
+        }
+        synchronized (state) {
+            Set<Long> changed = new LinkedHashSet<>();
+            for (long key : base.changedSections()) {
+                changed.add(key);
+            }
+            boolean revealed = false;
+            for (Map.Entry<Long, long[]> entry : extra.entrySet()) {
+                long key = entry.getKey();
+                long[] source = entry.getValue();
+                if (source == null) {
+                    continue;
+                }
+                long[] mask = state.masks.get(key);
+                boolean adds = false;
+                if (mask == null) {
+                    for (long word : source) {
+                        if (word != 0L) {
+                            adds = true;
+                            break;
+                        }
+                    }
+                } else {
+                    int words = Math.min(mask.length, source.length);
+                    for (int i = 0; i < words; i++) {
+                        if ((source[i] & ~mask[i]) != 0L) {
+                            adds = true;
+                            break;
+                        }
+                    }
+                }
+                if (!adds) {
+                    continue;
+                }
+                if (mask == null) {
+                    mask = new long[64];
+                    state.masks.put(key, mask);
+                    state.sectionOrder.addLast(key);
+                } else if (state.shared.contains(key)) {
+                    // The published base snapshot still references this array.
+                    mask = mask.clone();
+                    state.masks.put(key, mask);
+                    state.shared.remove(key);
+                }
+                boolean modified = false;
+                int words = Math.min(mask.length, source.length);
+                for (int i = 0; i < words; i++) {
+                    long merged = mask[i] | source[i];
+                    if (merged != mask[i]) {
+                        mask[i] = merged;
+                        modified = true;
+                    }
+                }
+                if (modified) {
+                    revealed = true;
+                    changed.add(key);
+                    if (state.dirtySections.add(key)) {
+                        state.dirtyList.addLast(key);
+                    }
+                }
+            }
+            if (!revealed) {
+                return base;
+            }
+            // expandLocked drained the dirty queue before returning base; the
+            // only entries here are merge additions. Drain them so the next
+            // normal pass does not report the same sections again.
+            while (!state.dirtyList.isEmpty()) {
+                changed.add(state.dirtyList.pollFirst());
+            }
+            state.dirtySections.clear();
+            state.cacheable = false;
+
+            Map<Long, long[]> snapshot = new HashMap<>(state.masks.size() * 2);
+            state.masks.forEach((key, mask) -> {
+                snapshot.put(key, mask);
+                state.shared.add(key);
+            });
+            long[] changedSections = new long[changed.size()];
+            int index = 0;
+            for (Long key : changed) {
+                changedSections[index++] = key;
+            }
+            return new Result(snapshot, changedSections, true, false, base.visits(), false);
         }
     }
 

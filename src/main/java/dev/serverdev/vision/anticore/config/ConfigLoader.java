@@ -12,25 +12,57 @@ import java.util.Map;
 import java.util.logging.Logger;
 
 public final class ConfigLoader {
+    public static final int CURRENT_CONFIG_VERSION = 3;
+    /** Visibility update defaults introduced in v3. */
+    public static final int DEFAULT_UPDATE_INTERVAL_TICKS = 2;
+    public static final double DEFAULT_MOVEMENT_THRESHOLD = 0.25;
+    public static final boolean DEFAULT_LOOK_AHEAD_ENABLED = true;
+    public static final int DEFAULT_LOOK_AHEAD_TICKS = 15;
+    public static final double DEFAULT_LOOK_AHEAD_MAX_BLOCKS = 12.0;
+    public static final int DEFAULT_LOOK_AHEAD_RAY_COUNT = 512;
+
+    private static final int LEGACY_PREDICTION_DEPTH = 10;
+    private static final double LEGACY_PREDICTION_EYE_RADIUS = 48.0;
+    private static final int LEGACY_PREDICTION_MAX_CELLS = 12288;
+    private static final int LEGACY_UPDATE_INTERVAL_TICKS = 4;
+    private static final double LEGACY_MOVEMENT_THRESHOLD = 2.0;
+    private static final int LEGACY_LOOK_AHEAD_TICKS = 10;
+    private static final double LEGACY_LOOK_AHEAD_MAX_BLOCKS = 8.0;
+    private static final int LEGACY_LOOK_AHEAD_RAY_COUNT = 128;
+
     private ConfigLoader() {
     }
 
     public static PluginConfig load(JavaPlugin plugin, Logger logger) {
-        File file = new File(plugin.getDataFolder(), "config.yml");
+        return load(new File(plugin.getDataFolder(), "config.yml"), logger);
+    }
+
+    /**
+     * Loads a config file and upgrades legacy v1/v2 default values in memory.
+     * The file itself is never rewritten, so user comments and layout stay
+     * intact; explicit custom values are preserved.
+     */
+    public static PluginConfig load(File file, Logger logger) {
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
 
         int version = yaml.getInt("config-version", 2);
-        if (version < 1 || version > 2) {
-            logger.warning("Unknown config-version " + version + "; loading with v2 semantics");
+        if (version < 1 || version > CURRENT_CONFIG_VERSION) {
+            logger.warning("Unknown config-version " + version + "; loading with v"
+                    + CURRENT_CONFIG_VERSION + " semantics");
         }
+        boolean legacy = version < CURRENT_CONFIG_VERSION;
+        PredictionSettings predictionDefaults = PredictionSettings.DEFAULT;
 
         PredictionSettings prediction = new PredictionSettings(
-                yaml.getBoolean("visibility.prediction.enabled", PredictionSettings.DEFAULT.enabled()),
-                clamp(yaml.getInt("visibility.prediction.depth", PredictionSettings.DEFAULT.depth()),
+                yaml.getBoolean("visibility.prediction.enabled", predictionDefaults.enabled()),
+                clamp(migratedInt(yaml, "visibility.prediction.depth", LEGACY_PREDICTION_DEPTH,
+                                predictionDefaults.depth(), legacy, logger),
                         1, 32, logger, "visibility.prediction.depth"),
-                clamp(yaml.getDouble("visibility.prediction.eye-radius", PredictionSettings.DEFAULT.eyeRadius()),
+                clamp(migratedDouble(yaml, "visibility.prediction.eye-radius", LEGACY_PREDICTION_EYE_RADIUS,
+                                predictionDefaults.eyeRadius(), legacy, logger),
                         8.0, 128.0, logger, "visibility.prediction.eye-radius"),
-                clamp(yaml.getInt("visibility.prediction.max-cells", PredictionSettings.DEFAULT.maxCells()),
+                clamp(migratedInt(yaml, "visibility.prediction.max-cells", LEGACY_PREDICTION_MAX_CELLS,
+                                predictionDefaults.maxCells(), legacy, logger),
                         64, 65536, logger, "visibility.prediction.max-cells")
         );
 
@@ -48,11 +80,24 @@ public final class ConfigLoader {
             workers = Math.max(1, Math.min(workers, Math.max(1, Runtime.getRuntime().availableProcessors() / 2)));
         }
 
+        boolean lookAheadEnabled = yaml.getBoolean("visibility.look-ahead.enabled", DEFAULT_LOOK_AHEAD_ENABLED);
+        if (legacy && !lookAheadEnabled) {
+            // The old look-ahead switch controlled an unused engine; enabling
+            // the now functional pass is the v3 default.
+            logger.info("visibility.look-ahead.enabled=false was non-functional in legacy config; enabling look-ahead");
+            lookAheadEnabled = true;
+        }
         PluginConfig.LookAhead lookAhead = new PluginConfig.LookAhead(
-                yaml.getBoolean("visibility.look-ahead.enabled", false),
-                clamp(yaml.getInt("visibility.look-ahead.ticks", 10), 1, 40, logger, "visibility.look-ahead.ticks"),
-                clamp(yaml.getDouble("visibility.look-ahead.max-blocks", 16.0), 2.0, 64.0, logger, "visibility.look-ahead.max-blocks"),
-                clamp(yaml.getInt("visibility.look-ahead.ray-count", 128), 16, 2048, logger, "visibility.look-ahead.ray-count")
+                lookAheadEnabled,
+                clamp(migratedInt(yaml, "visibility.look-ahead.ticks", LEGACY_LOOK_AHEAD_TICKS,
+                                DEFAULT_LOOK_AHEAD_TICKS, legacy, logger),
+                        1, 40, logger, "visibility.look-ahead.ticks"),
+                clamp(migratedDouble(yaml, "visibility.look-ahead.max-blocks", LEGACY_LOOK_AHEAD_MAX_BLOCKS,
+                                DEFAULT_LOOK_AHEAD_MAX_BLOCKS, legacy, logger),
+                        2.0, 64.0, logger, "visibility.look-ahead.max-blocks"),
+                clamp(migratedInt(yaml, "visibility.look-ahead.ray-count", LEGACY_LOOK_AHEAD_RAY_COUNT,
+                                DEFAULT_LOOK_AHEAD_RAY_COUNT, legacy, logger),
+                        16, 4096, logger, "visibility.look-ahead.ray-count")
         );
 
         PluginConfig.Resend resend = new PluginConfig.Resend(
@@ -85,8 +130,12 @@ public final class ConfigLoader {
                 version,
                 yaml.getBoolean("enabled", true),
                 visibility,
-                clamp(yaml.getInt("visibility.update-interval-ticks", 4), 1, 40, logger, "visibility.update-interval-ticks"),
-                clamp(yaml.getDouble("visibility.movement-threshold", 2.0), 0.0, 32.0, logger, "visibility.movement-threshold"),
+                clamp(migratedInt(yaml, "visibility.update-interval-ticks", LEGACY_UPDATE_INTERVAL_TICKS,
+                                DEFAULT_UPDATE_INTERVAL_TICKS, legacy, logger),
+                        1, 40, logger, "visibility.update-interval-ticks"),
+                clamp(migratedDouble(yaml, "visibility.movement-threshold", LEGACY_MOVEMENT_THRESHOLD,
+                                DEFAULT_MOVEMENT_THRESHOLD, legacy, logger),
+                        0.0, 32.0, logger, "visibility.movement-threshold"),
                 clamp(yaml.getLong("visibility.max-millis-per-tick", 4L), 1L, 20L, logger, "visibility.max-millis-per-tick"),
                 workers,
                 clampSigned(yaml.getInt("visibility.persistence-ticks", -1), -1, 200_000, logger, "visibility.persistence-ticks"),
@@ -98,6 +147,26 @@ public final class ConfigLoader {
                 Map.copyOf(worlds),
                 yaml.getBoolean("debug", false)
         );
+    }
+
+    private static int migratedInt(YamlConfiguration yaml, String path, int oldDefault, int newDefault,
+                                   boolean legacy, Logger logger) {
+        int value = yaml.getInt(path, newDefault);
+        if (legacy && value == oldDefault && oldDefault != newDefault) {
+            logger.info("Upgraded legacy default " + path + "=" + oldDefault + " to " + newDefault);
+            return newDefault;
+        }
+        return value;
+    }
+
+    private static double migratedDouble(YamlConfiguration yaml, String path, double oldDefault, double newDefault,
+                                         boolean legacy, Logger logger) {
+        double value = yaml.getDouble(path, newDefault);
+        if (legacy && Double.compare(value, oldDefault) == 0 && Double.compare(oldDefault, newDefault) != 0) {
+            logger.info("Upgraded legacy default " + path + "=" + oldDefault + " to " + newDefault);
+            return newDefault;
+        }
+        return value;
     }
 
     private static int clampSigned(int value, int min, int max, Logger logger, String key) {
