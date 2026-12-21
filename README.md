@@ -2,8 +2,8 @@
 
 Shared terrain, visibility and occlusion core for the ServerDev anti-freecam stack on **Paper 1.21.0–26.4.0**.
 
-AntiCore is the single place where terrain is cached, per-player visibility is computed and changed
-blocks are sent. AntiFreecam, AntiESP and AntiXray plug into it as small consumers; none of them duplicates the
+AntiCore is the single place where terrain is cached, per-player visibility is computed and chunks are
+resent. AntiFreecam, AntiESP and AntiXray plug into it as small consumers; none of them duplicates the
 terrain cache, line-of-sight visibility or resend scheduler.
 
 | Module | Responsibility |
@@ -35,12 +35,10 @@ terrain cache, line-of-sight visibility or resend scheduler.
   into air connected to the visible air (the same mine), that local area is revealed; air behind a
   real wall or in a sealed room stays hidden. A pass keeps its eye until it finishes, so moving does
   not discard progress; already visible sections farther than 64 blocks are not re-walked.
-* **Landscape surface** - the surface of a column is its highest solid landscape block. Sky-exposed
+* **Landscape surface** — the surface of a column is its highest solid landscape block. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
-  ground below them. Detached terrain (naturally generated floating islands, End islands) is detected
-  with a flood fill from the world floor: the open air between the ground and the island underside is
-  kept real instead of being filled, while the island itself and its internal cavities stay masked.
-* **Digging updates** - a real block edit forces a full resend of the touched chunk(s), bypassing
+  ground below them.
+* **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
   surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
@@ -52,11 +50,8 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
   initial chunk sends (Netty threads) and resends (the resend thread), so one packet is masked once by
   the whole stack.
-* **Resends** - when a visibility snapshot changes, only the blocks whose masked state actually
-  changed are sent, as `MULTI_BLOCK_CHANGE` batches computed on a dedicated resend thread; full chunk
-  columns are not rebuilt on reveal, so the client does not hitch or stall. The updates go through the
-  normal PacketEvents send path on the channel event loop, so anticheat world caches (AntiCheat) see
-  exactly what the client sees. Real block edits still send a full column replacement. Updates are
+* **Resends** - when a visibility snapshot changes, affected chunks are queued, sorted by distance and
+  handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
   only sent after the chunk's initial column has been written, so a late initial packet cannot
   overwrite a fresher masked column.
 
@@ -74,7 +69,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.4.0.jar`.
+The plugin is written to `target/AntiCore-1.5.0.jar`.
 
 ```bash
 mvn test
@@ -83,12 +78,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.4.0.jar` in `plugins/`.
+2. Put `AntiCore-1.5.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.4.0`).
+`com.github.csgo228cheese-blip:anticore:1.5.0`).
 
 ## Configuration
 
@@ -104,6 +99,10 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
 | `visibility.worker-threads` | `2` | Async visibility workers (0 = main thread, capped at cores / 2) |
 | `visibility.persistence-ticks` | `-1` | How long explored sections stay revealed (-1 = whole session) |
+| `visibility.prediction.enabled` | `true` | Bounded corner-prediction shell around visible air |
+| `visibility.prediction.depth` | `10` | Maximum graph distance through open cells from visible air |
+| `visibility.prediction.eye-radius` | `48.0` | Maximum distance of a predicted cell from the eye |
+| `visibility.prediction.max-cells` | `12288` | Per-pass cap on predicted cells |
 | `visibility.look-ahead.enabled` | `false` | Optional extra pass at the extrapolated position |
 | `visibility.look-ahead.ticks` | `10` | Extrapolation in ticks |
 | `visibility.look-ahead.max-blocks` | `8` | Extrapolation distance cap |
@@ -163,6 +162,22 @@ public final class ExampleLayer implements ChunkMaskLayer {
 `ChunkMasker.mask(...)`, `ChunkMasker.copySection(...)` and `ChunkMasker.rebuildColumn(...)` are public
 helpers for layers that replace blocks. The `VisionService` interface is also registered for external
 line-of-sight queries.
+
+The reusable corner-prediction module lives in
+`dev.serverdev.vision.core.prediction` (`Prediction`, `PredictionSettings`) and has no dependency on
+Bukkit or the visibility state. Other plugins can drive it with their own `Prediction.Target`:
+
+```java
+Prediction.Shell shell = new Prediction.Shell();
+shell.reset(PredictionSettings.DEFAULT, minY, maxY, eyeX, eyeY, eyeZ);
+shell.track(visibleX, visibleY, visibleZ);          // already visible skirt/origin
+shell.seed(target, coreX, coreY, coreZ);             // hidden open neighbours of visible air
+shell.expand(target);                                // after the visibility pass completes
+```
+
+`Prediction.Target.isCandidate(x, y, z)` decides whether an open, unrevealed cell is eligible and
+`reveal(x, y, z)` marks it visible. The shell enforces depth, eye radius and the per-pass cell budget;
+prediction never feeds back into core visibility.
 
 ## Localization and per-world
 

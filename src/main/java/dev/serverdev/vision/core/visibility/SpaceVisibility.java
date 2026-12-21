@@ -1,6 +1,8 @@
 package dev.serverdev.vision.core.visibility;
 
 import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.prediction.Prediction;
+import dev.serverdev.vision.core.prediction.PredictionSettings;
 import dev.serverdev.vision.core.ray.VoxelRaycaster;
 import dev.serverdev.vision.core.util.Long2ObjectMap;
 import dev.serverdev.vision.core.util.LongArrayDeque;
@@ -35,10 +37,10 @@ import java.util.concurrent.ConcurrentLinkedQueue;
  * sealed rooms still block sight. Traversed column blocks stay visible as their
  * real material instead of turning into fill.</p>
  *
- * <p>Prediction: a small non-core shell (graph distance up to
- * {@value #PREDICT_DEPTH} through open cells, within {@value #PREDICT_EYE_RADIUS}
- * blocks of the eye) is revealed around visible air. It hides the one-pass
- * latency when turning corners without expanding or cascading on later passes.</p>
+ * <p>Prediction: a bounded non-core shell from {@link Prediction} (configured
+ * through {@link PredictionSettings}) is revealed around visible air. It hides
+ * the one-pass latency when turning corners without expanding or cascading on
+ * later passes.</p>
  *
  * <p>Work is time/visit budgeted and resumed on the next visibility tick. A
  * pass freezes its eye; small moves do not restart an unfinished pass, only a
@@ -60,10 +62,6 @@ public final class SpaceVisibility {
     private static final double PENETRATION_MAX_DISTANCE = 96.0;
     /** Upward rays only need to reach a nearby hill entrance. */
     private static final double UPWARD_RAY_DISTANCE = 64.0;
-    /** Prediction shell around visible air: depth and eye range. */
-    private static final int PREDICT_DEPTH = 8;
-    private static final double PREDICT_EYE_RADIUS = 40.0;
-    private static final int PREDICT_MAX_CELLS = 8192;
     /**
      * Already visible cells farther than this from the pass eye are kept on
      * the client but no longer re-walked by later passes. Without the cap a
@@ -90,10 +88,9 @@ public final class SpaceVisibility {
         final LongArrayDeque liquidQueue = new LongArrayDeque(1 << 10);
         /** Solid cells whose penetration probe already ran in this pass. */
         final LongHashSet penetrated = new LongHashSet(1 << 10);
-        /** Prediction shell cells queued in this pass. */
-        final LongHashSet predictSeen = new LongHashSet(1 << 12);
-        final LongArrayDeque predictQueue = new LongArrayDeque(1 << 12);
-        int predictCount;
+        /** Bounded corner-prediction shell for this pass. */
+        final Prediction.Shell prediction = new Prediction.Shell();
+        final PredictionTarget predictionTarget = new PredictionTarget();
         /**
          * Section masks handed to a published snapshot. They are mutated only
          * after a copy-on-write clone, so packet threads always read a stable
@@ -140,9 +137,7 @@ public final class SpaceVisibility {
             liquidVisited.clear();
             liquidQueue.clear();
             penetrated.clear();
-            predictSeen.clear();
-            predictQueue.clear();
-            predictCount = 0;
+            prediction.clear();
             shared.clear();
             dirtySections.clear();
             dirtyList.clear();
@@ -177,18 +172,29 @@ public final class SpaceVisibility {
     public static Result expand(VoxelWorld world, State state, double eyeX, double eyeY, double eyeZ,
                                 long deadlineNanos, int maxVisits, double[] rayDirections, int rayCount,
                                 double rayDistance, double restartDistance, int maxSections) {
+        return expand(world, state, eyeX, eyeY, eyeZ, deadlineNanos, maxVisits, rayDirections, rayCount,
+                rayDistance, restartDistance, maxSections, PredictionSettings.DEFAULT);
+    }
+
+    public static Result expand(VoxelWorld world, State state, double eyeX, double eyeY, double eyeZ,
+                                long deadlineNanos, int maxVisits, double[] rayDirections, int rayCount,
+                                double rayDistance, double restartDistance, int maxSections,
+                                PredictionSettings predictionSettings) {
         synchronized (state) {
             return expandLocked(world, state, eyeX, eyeY, eyeZ, deadlineNanos, maxVisits,
-                    rayDirections, rayCount, rayDistance, restartDistance, Math.max(1, maxSections));
+                    rayDirections, rayCount, rayDistance, restartDistance, Math.max(1, maxSections),
+                    predictionSettings == null ? PredictionSettings.DEFAULT : predictionSettings);
         }
     }
 
     private static Result expandLocked(VoxelWorld world, State state, double eyeX, double eyeY, double eyeZ,
                                        long deadlineNanos, int maxVisits, double[] rayDirections, int rayCount,
-                                       double rayDistance, double restartDistance, int maxSections) {
+                                       double rayDistance, double restartDistance, int maxSections,
+                                       PredictionSettings predictionSettings) {
         VoxelWorld.Probe probe = world.probe();
         int minY = world.minHeight();
         int maxY = world.maxHeight();
+        state.predictionTarget.bind(state, probe, minY, maxY);
         int visits = 0;
         boolean terrainChanged = false;
         Long changed;
@@ -232,7 +238,7 @@ public final class SpaceVisibility {
         // pass restarts at the current eye; a big jump restarts immediately.
         if (terrainRestart || chunkArrived || (moved >= restartDistance && (state.complete || bigMove))) {
             state.pendingTerrainRestart = false;
-            restart(world, state, eyeX, eyeY, eyeZ, rayDirections, rayCount, rayDistance);
+            restart(world, state, eyeX, eyeY, eyeZ, rayDirections, rayCount, rayDistance, predictionSettings);
         }
 
         // The pass keeps the eye it started with; every cell in one pass is
@@ -372,18 +378,15 @@ public final class SpaceVisibility {
                     // prediction seed; predicted cells are visible media only,
                     // never core, so they cannot cascade on later passes.
                     markVisible(probe, state, state.masks, nx, ny, nz, minY, maxY);
-                    long skirt = key(nx, ny, nz);
-                    if (state.predictSeen.add(skirt)) {
-                        state.predictQueue.addLast(skirt);
-                    }
+                    state.prediction.track(nx, ny, nz);
                 }
             }
-            seedPrediction(probe, state, x, y, z, ex, ey, ez, minY, maxY);
+            state.prediction.seed(state.predictionTarget, x, y, z);
             visits++;
         }
 
         if (state.complete && !incomplete) {
-            predictShell(probe, state, minY, maxY);
+            state.prediction.expand(state.predictionTarget);
         }
 
         if (!incomplete && state.complete) {
@@ -428,7 +431,8 @@ public final class SpaceVisibility {
      * surface openings and liquids.
      */
     private static void restart(VoxelWorld world, State state, double eyeX, double eyeY, double eyeZ,
-                                double[] rayDirections, int rayCount, double rayDistance) {
+                                double[] rayDirections, int rayCount, double rayDistance,
+                                PredictionSettings predictionSettings) {
         VoxelWorld.Probe probe = world.probe();
         state.eyeX = eyeX;
         state.eyeY = eyeY;
@@ -438,9 +442,7 @@ public final class SpaceVisibility {
         state.liquidVisited.clear();
         state.liquidQueue.clear();
         state.penetrated.clear();
-        state.predictSeen.clear();
-        state.predictQueue.clear();
-        state.predictCount = 0;
+        state.prediction.reset(predictionSettings, world.minHeight(), world.maxHeight(), eyeX, eyeY, eyeZ);
         state.rayIndex = 0;
         state.complete = false;
         state.castGeneration = state.chunkGeneration;
@@ -623,86 +625,40 @@ public final class SpaceVisibility {
         return true;
     }
 
-    /** Adds hidden air neighbours of a visible core cell to the prediction shell. */
-    private static void seedPrediction(VoxelWorld.Probe probe, State state, int x, int y, int z,
-                                       double eyeX, double eyeY, double eyeZ, int minY, int maxY) {
-        if (state.predictCount >= PREDICT_MAX_CELLS) {
-            return;
-        }
-        double edx = x + 0.5 - eyeX;
-        double edy = y + 0.5 - eyeY;
-        double edz = z + 0.5 - eyeZ;
-        if (edx * edx + edy * edy + edz * edz > PREDICT_EYE_RADIUS * PREDICT_EYE_RADIUS) {
-            return;
-        }
-        for (int face = 0; face < 6; face++) {
-            int nx = x + DX[face];
-            int ny = y + DY[face];
-            int nz = z + DZ[face];
-            if (ny < minY || ny >= maxY || !isHideable(probe, nx, ny, nz)) {
-                continue;
-            }
-            if ((probe.flags(nx, ny, nz) & BlockFlags.OCCLUDING) != 0) {
-                continue;
-            }
-            if (isMarked(state.masks, nx, ny, nz)) {
-                continue;
-            }
-            long nk = key(nx, ny, nz);
-            if (!state.predictSeen.add(nk)) {
-                continue;
-            }
-            markVisible(probe, state, state.masks, nx, ny, nz, minY, maxY);
-            markAdjacentFaces(probe, state, nx, ny, nz, minY, maxY);
-            state.predictQueue.addLast(nk);
-            if (++state.predictCount >= PREDICT_MAX_CELLS) {
-                return;
-            }
-        }
-    }
-
     /**
-     * Expands the prediction shell from the layer-1 cells collected by
-     * {@link #seedPrediction}. Predicted cells are visible media only, never
-     * core, so they cannot seed a later pass or cascade through a cave network.
+     * Bridges the reusable prediction shell to this pass's probe and masks.
+     * Predicted cells are visible media only, never core, so they cannot seed
+     * a later pass or cascade through a cave network.
      */
-    private static void predictShell(VoxelWorld.Probe probe, State state, int minY, int maxY) {
-        for (int depth = 1; depth < PREDICT_DEPTH && !state.predictQueue.isEmpty()
-                && state.predictCount < PREDICT_MAX_CELLS; depth++) {
-            int layer = state.predictQueue.size();
-            for (int i = 0; i < layer && state.predictCount < PREDICT_MAX_CELLS; i++) {
-                long cell = state.predictQueue.pollFirst();
-                int x = unpackX(cell);
-                int y = unpackY(cell);
-                int z = unpackZ(cell);
-                for (int face = 0; face < 6; face++) {
-                    int nx = x + DX[face];
-                    int ny = y + DY[face];
-                    int nz = z + DZ[face];
-                    if (ny < minY || ny >= maxY || !isHideable(probe, nx, ny, nz)) {
-                        continue;
-                    }
-                    if ((probe.flags(nx, ny, nz) & BlockFlags.OCCLUDING) != 0) {
-                        continue;
-                    }
-                    if (isMarked(state.masks, nx, ny, nz)) {
-                        continue;
-                    }
-                    long nk = key(nx, ny, nz);
-                    if (!state.predictSeen.add(nk)) {
-                        continue;
-                    }
-                    markVisible(probe, state, state.masks, nx, ny, nz, minY, maxY);
-                    markAdjacentFaces(probe, state, nx, ny, nz, minY, maxY);
-                    state.predictQueue.addLast(nk);
-                    state.predictCount++;
-                    if (state.predictCount >= PREDICT_MAX_CELLS) {
-                        break;
-                    }
-                }
-            }
+    private static final class PredictionTarget implements Prediction.Target {
+        private State state;
+        private VoxelWorld.Probe probe;
+        private int minY;
+        private int maxY;
+
+        void bind(State state, VoxelWorld.Probe probe, int minY, int maxY) {
+            this.state = state;
+            this.probe = probe;
+            this.minY = minY;
+            this.maxY = maxY;
         }
-        state.predictQueue.clear();
+
+        @Override
+        public boolean isCandidate(int x, int y, int z) {
+            if (y < minY || y >= maxY || !isHideable(probe, x, y, z)) {
+                return false;
+            }
+            if ((probe.flags(x, y, z) & BlockFlags.OCCLUDING) != 0) {
+                return false;
+            }
+            return !isMarked(state.masks, x, y, z);
+        }
+
+        @Override
+        public void reveal(int x, int y, int z) {
+            markVisible(probe, state, state.masks, x, y, z, minY, maxY);
+            markAdjacentFaces(probe, state, x, y, z, minY, maxY);
+        }
     }
 
     private static void enqueueLiquid(VoxelWorld.Probe probe, State state, int x, int y, int z,

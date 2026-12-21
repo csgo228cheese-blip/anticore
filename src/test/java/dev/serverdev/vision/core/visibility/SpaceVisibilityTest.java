@@ -421,9 +421,9 @@ class SpaceVisibilityTest {
         SpaceVisibility.State state = new SpaceVisibility.State();
         SpaceVisibility.Result result = runToCompletion(world, state, 8.5, 16.62, 16.5, null, 0);
         PlayerVisibility visibility = visibilityOf(result);
-        assertTrue(visibility.isVisible(13, 16, 8),
-                "prediction reveals a corner cell within the shell depth");
-        assertFalse(visibility.isVisible(13, 16, 6),
+        assertTrue(visibility.isVisible(13, 16, 6),
+                "prediction reveals a corner cell within the deeper default shell");
+        assertFalse(visibility.isVisible(13, 16, 4),
                 "prediction must stop at its bounded depth");
     }
 

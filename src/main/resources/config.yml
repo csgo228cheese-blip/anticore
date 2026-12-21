@@ -52,6 +52,18 @@ visibility:
   # session (oldest evicted first, roughly 512 bytes per section).
   max-cached-sections: 2048
 
+  # Bounded corner-prediction shell. Predicted cells are visible media only
+  # (never expansion seeds), so a corner reveals its immediate surroundings
+  # without leaking through walls or cascading across later passes.
+  prediction:
+    enabled: true
+    # Maximum graph distance through open cells from visible air.
+    depth: 10
+    # Maximum distance in blocks from the eye to a predicted cell.
+    eye-radius: 48.0
+    # Hard cap on cells revealed by one prediction shell.
+    max-cells: 12288
+
   # Pre-reveal the sphere the player is about to enter. The look-ahead pass
   # evaluates a second sphere at the extrapolated position, so chunk resends
   # finish before the player arrives.

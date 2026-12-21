@@ -1,5 +1,7 @@
 package dev.serverdev.vision.core.visibility;
 
+import dev.serverdev.vision.core.prediction.PredictionSettings;
+
 /**
  * Tuning knobs for the visibility computation.
  *
@@ -8,10 +10,20 @@ package dev.serverdev.vision.core.visibility;
  * @param dilationRadius legacy ray setting, kept for config compatibility
  * @param rayCount       legacy ray setting, kept for config compatibility
  * @param backfillDepth  legacy ray setting, kept for config compatibility
+ * @param prediction     bounded corner-prediction shell settings
  */
 public record VisibilitySettings(double revealRadius, double nearRadius, double dilationRadius,
-                                 int rayCount, int backfillDepth) {
+                                 int rayCount, int backfillDepth, PredictionSettings prediction) {
+    /** Legacy five-field constructor using the default prediction shell. */
+    public VisibilitySettings(double revealRadius, double nearRadius, double dilationRadius,
+                              int rayCount, int backfillDepth) {
+        this(revealRadius, nearRadius, dilationRadius, rayCount, backfillDepth, PredictionSettings.DEFAULT);
+    }
+
     public VisibilitySettings {
+        if (prediction == null) {
+            prediction = PredictionSettings.DEFAULT;
+        }
         if (revealRadius < 8.0) {
             revealRadius = 8.0;
         }

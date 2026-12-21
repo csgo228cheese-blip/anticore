@@ -1,5 +1,6 @@
 package dev.serverdev.vision.anticore.config;
 
+import dev.serverdev.vision.core.prediction.PredictionSettings;
 import dev.serverdev.vision.core.visibility.VisibilitySettings;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -23,12 +24,23 @@ public final class ConfigLoader {
             logger.warning("Unknown config-version " + version + "; loading with v2 semantics");
         }
 
+        PredictionSettings prediction = new PredictionSettings(
+                yaml.getBoolean("visibility.prediction.enabled", PredictionSettings.DEFAULT.enabled()),
+                clamp(yaml.getInt("visibility.prediction.depth", PredictionSettings.DEFAULT.depth()),
+                        1, 32, logger, "visibility.prediction.depth"),
+                clamp(yaml.getDouble("visibility.prediction.eye-radius", PredictionSettings.DEFAULT.eyeRadius()),
+                        8.0, 128.0, logger, "visibility.prediction.eye-radius"),
+                clamp(yaml.getInt("visibility.prediction.max-cells", PredictionSettings.DEFAULT.maxCells()),
+                        64, 65536, logger, "visibility.prediction.max-cells")
+        );
+
         VisibilitySettings visibility = new VisibilitySettings(
                 clamp(yaml.getDouble("visibility.reveal-radius", 64.0), 8.0, 128.0, logger, "visibility.reveal-radius"),
                 clamp(yaml.getDouble("visibility.near-radius", 6.0), 1.0, 32.0, logger, "visibility.near-radius"),
                 clamp(yaml.getDouble("visibility.dilation-radius", 16.0), 1.0, 64.0, logger, "visibility.dilation-radius"),
                 clamp(yaml.getInt("visibility.ray-count", 4096), 16, 32768, logger, "visibility.ray-count"),
-                clamp(yaml.getInt("visibility.backfill-depth", 3), 0, 8, logger, "visibility.backfill-depth")
+                clamp(yaml.getInt("visibility.backfill-depth", 3), 0, 8, logger, "visibility.backfill-depth"),
+                prediction
         );
 
         int workers = clamp(yaml.getInt("visibility.worker-threads", 2), 0, 8, logger, "visibility.worker-threads");

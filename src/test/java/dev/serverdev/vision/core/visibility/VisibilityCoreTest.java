@@ -50,6 +50,8 @@ class VisibilityCoreTest {
         assertEquals(8.0, settings.dilationRadius());
         assertEquals(16, settings.rayCount());
         assertEquals(0, settings.backfillDepth());
+        assertEquals(10, settings.prediction().depth());
+        assertEquals(48.0, settings.prediction().eyeRadius());
         assertEquals(8, new VisibilitySettings(40, 6, 16, 512, 99).backfillDepth());
     }
 

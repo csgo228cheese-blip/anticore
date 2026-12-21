@@ -169,7 +169,8 @@ public final class VisibilityService {
         PluginConfig.LookAhead lookAhead = config.lookAhead();
         this.lookAheadEngine = lookAhead.enabled()
                 ? new VisibilityEngine(new VisibilitySettings(visibility.revealRadius(), visibility.nearRadius(),
-                visibility.dilationRadius(), lookAhead.rayCount(), visibility.backfillDepth()))
+                visibility.dilationRadius(), lookAhead.rayCount(), visibility.backfillDepth(),
+                visibility.prediction()))
                 : null;
     }
 

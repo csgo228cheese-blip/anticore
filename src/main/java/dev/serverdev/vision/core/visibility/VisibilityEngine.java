@@ -44,7 +44,8 @@ public final class VisibilityEngine {
                                                double restartDistance, long deadlineNanos, int maxSections) {
         long t0 = System.nanoTime();
         SpaceVisibility.Result result = SpaceVisibility.expand(world, state, eyeX, eyeY, eyeZ,
-                deadlineNanos, 250_000, rayDirections, settings.rayCount(), 256.0, restartDistance, maxSections);
+                deadlineNanos, 250_000, rayDirections, settings.rayCount(), 256.0, restartDistance,
+                maxSections, settings.prediction());
         lastTiming = String.format("space=%.2fms sections=%d visits=%d%s",
                 (System.nanoTime() - t0) / 1e6, result.masks().size(), result.visits(),
                 result.incomplete() ? " (resuming)" : "");
