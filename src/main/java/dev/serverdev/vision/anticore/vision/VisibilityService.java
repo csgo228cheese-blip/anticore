@@ -452,6 +452,7 @@ public final class VisibilityService {
         resendBudget = config.resend().maxChunksPerTick();
         updateHolds(now);
         drainDirtyBlocks();
+        drainFloatingDirty();
         drainChunkRefreshes();
         drainCompleted();
         // Rotate the starting player every tick. Breaking at the soft deadline
@@ -473,6 +474,31 @@ public final class VisibilityService {
             }
         }
         prepareResends();
+    }
+
+    /**
+     * Landscape block edits can turn ordinary terrain into a floating island
+     * or carve a new cave. Rebuild the local landscape/grounded bitsets once per
+     * dirty chunk per tick (coalesced across fills), then re-run the cross-chunk
+     * classification and refresh every column whose gap changed.
+     */
+    private void drainFloatingDirty() {
+        for (int i = 0; i < 8; i++) {
+            WorldCache.RefreshRequest request = worlds.pollFloatingDirty();
+            if (request == null) {
+                return;
+            }
+            World world = request.world();
+            if (world == null) {
+                continue;
+            }
+            WorldData data = worlds.world(world);
+            if (data == null || data.chunk(request.chunkX(), request.chunkZ()) == null) {
+                continue;
+            }
+            List<ChunkData> changed = data.reclassifyFloatingAround(request.chunkX(), request.chunkZ());
+            worlds.requestRefreshes(world, changed, null);
+        }
     }
 
     /**

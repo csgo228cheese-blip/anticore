@@ -5,10 +5,12 @@ import com.github.retrooper.packetevents.protocol.world.chunk.Column;
 import com.github.retrooper.packetevents.protocol.world.chunk.LightData;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import dev.serverdev.vision.core.block.BlockClassifier;
+import dev.serverdev.vision.core.block.BlockFlags;
 import dev.serverdev.vision.core.world.ChunkData;
 import dev.serverdev.vision.core.world.WorldData;
 import org.bukkit.World;
 
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -34,6 +36,9 @@ public final class WorldCache {
     private final Map<UUID, Map<Long, CachedColumn>> columns = new ConcurrentHashMap<>();
     private final Map<UUID, java.util.Set<Long>> stale = new ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<RefreshRequest> refreshes =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.Set<RefreshRequest> floatingDirtySet = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.ConcurrentLinkedQueue<RefreshRequest> floatingDirtyQueue =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     public WorldCache(ClientVersion version) {
@@ -82,7 +87,7 @@ public final class WorldCache {
         return cached;
     }
 
-    private void enqueueChanged(World world, java.util.List<ChunkData> changed, ChunkData skip) {
+    private void enqueueChanged(World world, List<ChunkData> changed, ChunkData skip) {
         if (changed == null || changed.isEmpty()) {
             return;
         }
@@ -94,12 +99,40 @@ public final class WorldCache {
         }
     }
 
+    /** Re-sends every changed column; used after a deferred floating reclassification. */
+    public void requestRefreshes(World world, List<ChunkData> changed, ChunkData skip) {
+        enqueueChanged(world, changed, skip);
+    }
+
     public RefreshRequest pollRefresh() {
         return refreshes.poll();
     }
 
     public void clearRefreshes() {
         refreshes.clear();
+    }
+
+    private void markFloatingDirty(World world, int chunkX, int chunkZ) {
+        RefreshRequest request = new RefreshRequest(world, chunkX, chunkZ);
+        if (floatingDirtySet.add(request)) {
+            floatingDirtyQueue.add(request);
+        }
+    }
+
+    /**
+     * Returns the next chunk whose local landscape bitsets were invalidated by
+     * a block edit, once per chunk/world even if a fill changed many blocks.
+     */
+    public RefreshRequest pollFloatingDirty() {
+        while (true) {
+            RefreshRequest request = floatingDirtyQueue.poll();
+            if (request == null) {
+                return null;
+            }
+            if (floatingDirtySet.remove(request)) {
+                return request;
+            }
+        }
     }
 
     private static boolean sameHeightmaps(Column a, Column b) {
@@ -144,8 +177,11 @@ public final class WorldCache {
         clearStale(world, WorldData.chunkKey(x >> 4, z >> 4));
         dev.serverdev.vision.core.world.ChunkData.BlockUpdate update = data.applyBlockChange(x, y, z, stateId);
         if (update != null) {
-            enqueueChanged(world, data.reclassifyFloatingAround(x >> 4, z >> 4),
-                    data.chunk(x >> 4, z >> 4));
+            boolean oldLandscape = BlockFlags.isLandscape(classifier.flags(update.oldStateId()));
+            boolean newLandscape = BlockFlags.isLandscape(classifier.flags(update.newStateId()));
+            if (oldLandscape != newLandscape) {
+                markFloatingDirty(world, x >> 4, z >> 4);
+            }
         }
         return update;
     }
@@ -205,6 +241,8 @@ public final class WorldCache {
         columns.clear();
         stale.clear();
         refreshes.clear();
+        floatingDirtySet.clear();
+        floatingDirtyQueue.clear();
     }
 
     private void trim(World world, Map<Long, CachedColumn> worldColumns) {

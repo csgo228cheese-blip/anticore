@@ -43,8 +43,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Floating islands** - landscape masses detached from the floor inside one chunk are classified
   across loaded chunk borders. A real island (including islands over normal ground) keeps the open
   gap below it, while a cave roof that connects to grounded terrain in a neighbouring chunk is
-  still masked normally. Ambiguous results at unloaded borders are re-evaluated and the affected
-  columns refreshed when the neighbour arrives.
+  still masked normally. Landscape block edits (including live WorldEdit fills) mark the local
+  bitsets dirty and re-run classification once per tick; a one/two-block-thick detached platform
+  (flooded mineshaft planks or slabs) is not treated as an island, so hidden water below it stays
+  masked. Ambiguous borders are re-evaluated and affected columns refreshed when the neighbour
+  arrives.
 * **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
@@ -97,7 +100,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.4.jar`.
+The plugin is written to `target/AntiCore-1.7.5.jar`.
 
 ```bash
 mvn test
@@ -106,12 +109,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.4.jar` in `plugins/`.
+2. Put `AntiCore-1.7.5.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.4`).
+`com.github.csgo228cheese-blip:anticore:1.7.5`).
 
 ## Configuration
 

@@ -158,7 +158,8 @@ public final class WorldData implements VoxelWorld {
         for (int dx = -1; dx <= 1; dx++) {
             for (int dz = -1; dz <= 1; dz++) {
                 ChunkData candidate = chunk(chunkX + dx, chunkZ + dz);
-                if (candidate == null || !candidate.hasFloatingCandidates()) {
+                if (candidate == null
+                        || (!candidate.hasFloatingCandidates() && !candidate.needsFloatingRebuild())) {
                     continue;
                 }
                 if (candidate.recomputeFloatingLayers(this)) {

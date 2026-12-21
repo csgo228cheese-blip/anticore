@@ -30,11 +30,13 @@ public final class ChunkData {
             new java.util.concurrent.locks.ReentrantReadWriteLock();
     private volatile int[] surfaceY;
     /** Highest landscape block connected to the world floor (floating islands excluded). */
-    private final int[] groundSurfaceY = new int[256];
+    private volatile int[] groundSurfaceY = new int[256];
     /** Lowest landscape block of a detached top mass, or {@link #NO_FLOATING}. */
     private volatile int[] islandBottomY = new int[256];
     private volatile boolean hasFloatingIslands;
     private static final int NO_FLOATING = Integer.MIN_VALUE;
+    /** Minimum solid thickness for a detached mass to count as island terrain. */
+    private static final int MIN_FLOATING_DEPTH = 2;
     private static final int[] DX = {1, -1, 0, 0, 0, 0};
     private static final int[] DY = {0, 0, 1, -1, 0, 0};
     private static final int[] DZ = {0, 0, 0, 0, 1, -1};
@@ -45,6 +47,8 @@ public final class ChunkData {
     /** Local landscape bitset cells reached from the world floor inside this chunk. */
     private long[] localGroundedBits;
     private volatile boolean hasFloatingCandidates;
+    /** A landscape block changed and the local floating bitsets need a rebuild. */
+    private volatile boolean localFloatingDirty;
     private final boolean[] openWater = new boolean[256];
     private volatile boolean hasOpenWater;
     private volatile int maxSurfaceY;
@@ -162,6 +166,11 @@ public final class ChunkData {
         return hasFloatingCandidates;
     }
 
+    /** True when a landscape block edit invalidated the local floating bitsets. */
+    public boolean needsFloatingRebuild() {
+        return localFloatingDirty;
+    }
+
     /** Attaches the owning world; called before the chunk is used for masking. */
     public void attachWorld(WorldData world) {
         this.worldData = world;
@@ -266,6 +275,9 @@ public final class ChunkData {
             int old = surfaceY[col];
             int oldFlags = classifier.flags(oldState);
             int newFlags = classifier.flags(stateId);
+            if (BlockFlags.isLandscape(oldFlags) != BlockFlags.isLandscape(newFlags)) {
+                localFloatingDirty = true;
+            }
             if (oldFlags == newFlags && oldState == stateId) {
                 version++;
                 return new BlockUpdate(oldState, stateId, old, old);
@@ -503,11 +515,15 @@ public final class ChunkData {
     private void computeLocalFloatingLayers(BaseChunk[] sections, int minSectionY,
                                             BlockClassifier classifier, int[] surface) {
         int minY = minSectionY * 16;
-        Arrays.fill(groundSurfaceY, minY - 1);
+        int[] ground = new int[256];
+        Arrays.fill(ground, minY - 1);
         Arrays.fill(islandBottomY, NO_FLOATING);
         hasFloatingIslands = false;
         hasFloatingCandidates = false;
+        localLandscapeBits = null;
+        localGroundedBits = null;
         if (sections.length == 0 || !hasFloatingCandidate(sections, minSectionY, classifier, surface, minY)) {
+            groundSurfaceY = ground;
             return;
         }
         int sectionCount = sections.length;
@@ -545,8 +561,8 @@ public final class ChunkData {
             int ly = (idx >>> 8) & 15;
             int y = (minSectionY + si) * 16 + ly;
             int col = (lz << 4) | lx;
-            if (y > groundSurfaceY[col]) {
-                groundSurfaceY[col] = y;
+            if (y > ground[col]) {
+                ground[col] = y;
             }
             if (lx > 0) {
                 tail = enqueueGroundCell(si, idx - 1, land, visited, queue, tail);
@@ -571,6 +587,7 @@ public final class ChunkData {
                 tail = enqueueGroundCell(si + 1, idx - 3840, land, visited, queue, tail);
             }
         }
+        groundSurfaceY = ground;
         boolean unvisited = false;
         for (int i = 0; i < words; i++) {
             if ((land[i] & ~visited[i]) != 0L) {
@@ -583,6 +600,21 @@ public final class ChunkData {
             localGroundedBits = Arrays.copyOf(visited, words);
             hasFloatingCandidates = true;
         }
+    }
+
+    /** Rebuilds the local landscape/grounded bitsets after block edits. */
+    public synchronized void rebuildLocalFloatingLayers() {
+        if (!localFloatingDirty) {
+            return;
+        }
+        sectionLock.readLock().lock();
+        try {
+            computeLocalFloatingLayers(sections, minSectionY, classifier, surfaceY);
+        } finally {
+            sectionLock.readLock().unlock();
+        }
+        localFloatingDirty = false;
+        version++;
     }
 
     /**
@@ -600,6 +632,9 @@ public final class ChunkData {
      */
     public synchronized boolean recomputeFloatingLayers(WorldData world) {
         this.worldData = world;
+        if (localFloatingDirty) {
+            rebuildLocalFloatingLayers();
+        }
         if (!hasFloatingCandidates || localLandscapeBits == null || localGroundedBits == null) {
             boolean changed = hasFloatingIslands;
             if (changed) {
@@ -615,6 +650,8 @@ public final class ChunkData {
         }
         int[] nextBottom = new int[256];
         Arrays.fill(nextBottom, NO_FLOATING);
+        int[] localDepth = new int[256];
+        int[] localBottom = new int[256];
         LongHashSet processedLocal = new LongHashSet(256);
         LongHashSet visited = new LongHashSet(4096);
         LongArrayDeque queue = new LongArrayDeque(4096);
@@ -722,6 +759,10 @@ public final class ChunkData {
                     // island that sits at the loaded edge. If that neighbour
                     // later arrives and grounds the mass, reclassifyFloatingAround
                     // changes the result and refreshes the column.
+                    int[] depth = localDepth;
+                    int[] bottom = localBottom;
+                    Arrays.fill(depth, 0);
+                    Arrays.fill(bottom, Integer.MAX_VALUE);
                     while (!localCells.isEmpty()) {
                         long cell = localCells.pollFirst();
                         processedLocal.add(cell);
@@ -729,8 +770,19 @@ public final class ChunkData {
                         int cx = unpackX(cell);
                         int cz = unpackZ(cell);
                         int col = ((cz & 15) << 4) | (cx & 15);
-                        if (nextBottom[col] == NO_FLOATING || cy < nextBottom[col]) {
-                            nextBottom[col] = cy;
+                        depth[col]++;
+                        if (cy < bottom[col]) {
+                            bottom[col] = cy;
+                        }
+                    }
+                    for (int col = 0; col < 256; col++) {
+                        // A one/two-block-thick plank or slab platform inside a
+                        // flooded mineshaft is a structure, not a floating
+                        // island. Preserving the water gap below it exposed the
+                        // hidden water mine; natural islands are thick masses.
+                        if (depth[col] >= MIN_FLOATING_DEPTH
+                                && (nextBottom[col] == NO_FLOATING || bottom[col] < nextBottom[col])) {
+                            nextBottom[col] = bottom[col];
                         }
                     }
                 }
