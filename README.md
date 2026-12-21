@@ -61,6 +61,9 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
   initial chunk sends (Netty threads) and resends (the resend thread), so one packet is masked once by
   the whole stack.
+* **Fair per-player scheduling** - visibility scheduling, initial chunk sends and incremental resends
+  rotate their starting player every tick, so one busy player cannot consume the whole per-tick
+  budget and leave other players' visibility/ore resends queued.
 * **Resends** - when a visibility snapshot changes, affected chunks are queued, sorted by distance and
   handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
   only sent after the chunk's initial column has been written, so a late initial packet cannot
@@ -87,7 +90,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.1.jar`.
+The plugin is written to `target/AntiCore-1.7.2.jar`.
 
 ```bash
 mvn test
@@ -96,12 +99,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.1.jar` in `plugins/`.
+2. Put `AntiCore-1.7.2.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.1`).
+`com.github.csgo228cheese-blip:anticore:1.7.2`).
 
 ## Configuration
 

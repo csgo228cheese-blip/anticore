@@ -155,6 +155,9 @@ public final class VisibilityService {
 
     private long tick;
     private int resendBudget;
+    private int playerCursor;
+    private int resendCursor;
+    private int initialCursor;
     private final LongAdder totalComputeNanos = new LongAdder();
     private final LongAdder computeCount = new LongAdder();
     private final LongAdder dirtyComputes = new LongAdder();
@@ -450,7 +453,15 @@ public final class VisibilityService {
         updateHolds(now);
         drainDirtyBlocks();
         drainCompleted();
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        // Rotate the starting player every tick. Breaking at the soft deadline
+        // from a fixed start let early players consume the whole budget and
+        // starved later players of visibility updates (their ores/terrain
+        // stayed stale while everyone earlier looked fine).
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        int playerCount = online.size();
+        int playerStart = playerCount == 0 ? 0 : Math.floorMod(playerCursor++, playerCount);
+        for (int i = 0; i < playerCount; i++) {
+            Player player = online.get((playerStart + i) % playerCount);
             try {
                 processPlayer(player, deadline);
             } catch (RuntimeException ex) {
@@ -889,7 +900,15 @@ public final class VisibilityService {
         if (resendBudget <= 0) {
             return;
         }
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        // Rotate the player whose pending chunks get the first share of the
+        // per-tick budget; otherwise one moving player's backlog can consume
+        // every resend slot and leave other players' ore/visibility updates
+        // queued forever.
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        int playerCount = online.size();
+        int playerStart = playerCount == 0 ? 0 : Math.floorMod(resendCursor++, playerCount);
+        for (int pi = 0; pi < playerCount; pi++) {
+            Player player = online.get((playerStart + pi) % playerCount);
             RuntimeState runtime = runtimes.get(player.getUniqueId());
             if (runtime == null || runtime.pendingResends.isEmpty()) {
                 continue;
@@ -956,10 +975,14 @@ public final class VisibilityService {
     /** Sends held initial columns as fast as the resend worker drains them, nearest first. */
     private void drainInitial() {
         int initialBudget = INITIAL_CHUNKS_PER_TICK;
-        for (Player player : Bukkit.getOnlinePlayers()) {
+        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
+        int playerCount = online.size();
+        int playerStart = playerCount == 0 ? 0 : Math.floorMod(initialCursor++, playerCount);
+        for (int pi = 0; pi < playerCount; pi++) {
             if (initialBudget <= 0 || queuedResends.get() >= MAX_QUEUED_RESENDS) {
                 return;
             }
+            Player player = online.get((playerStart + pi) % playerCount);
             RuntimeState runtime = runtimes.get(player.getUniqueId());
             if (runtime == null || runtime.initialQueue.isEmpty()) {
                 continue;
