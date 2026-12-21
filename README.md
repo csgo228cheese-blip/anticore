@@ -47,7 +47,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
   air and water; an enclosed cave gap, an internal island cavity and a gap under a thin
   one/two-block platform (flooded mineshaft planks/slabs) stay hidden. Landscape block edits mark
   the chunk dirty and re-run the test once per tick; changed columns are refreshed automatically.
-* **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
+* **Liquid visibility** - water and lava are see-through for line-of-sight, but only cells
+  actually visible from the eye (plus the normal one-cell skirt) are revealed. There is no
+  connected-liquid-body flood and corner prediction never spreads through liquid, so entering a
+  flooded mineshaft does not reveal the hidden water tunnel dozens of blocks ahead.
+* **Digging updates** - a real block edit forces a resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
   surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
@@ -99,7 +103,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.6.jar`.
+The plugin is written to `target/AntiCore-1.7.7.jar`.
 
 ```bash
 mvn test
@@ -108,12 +112,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.6.jar` in `plugins/`.
+2. Put `AntiCore-1.7.7.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.6`).
+`com.github.csgo228cheese-blip:anticore:1.7.7`).
 
 ## Configuration
 

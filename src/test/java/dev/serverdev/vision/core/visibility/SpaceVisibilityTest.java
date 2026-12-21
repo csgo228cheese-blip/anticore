@@ -583,7 +583,7 @@ class SpaceVisibilityTest {
     }
 
     @Test
-    void visibleLavaBodyIsRevealedAsAWhole() {
+    void liquidOnlyRevealsVisibleCellsNotTheWholeConnectedBody() {
         GridWorld world = new GridWorld(33, 33, 33, 31);
         for (int y = 0; y <= 31; y++) {
             for (int z = 0; z < 33; z++) {
@@ -592,11 +592,9 @@ class SpaceVisibilityTest {
                 }
             }
         }
-        for (int y = 16; y <= 16; y++) {
-            for (int x = 13; x <= 15; x++) {
-                for (int z = 14; z <= 18; z++) {
-                    world.lava(x, y, z);
-                }
+        for (int x = 13; x <= 15; x++) {
+            for (int z = 14; z <= 18; z++) {
+                world.lava(x, 16, z);
             }
         }
         SpaceVisibility.State state = new SpaceVisibility.State();
@@ -604,8 +602,10 @@ class SpaceVisibilityTest {
         PlayerVisibility visibility = visibilityOf(result);
 
         assertTrue(visibility.isVisible(13, 16, 16), "lava seen through the hole");
-        assertTrue(visibility.isVisible(15, 16, 14), "connected lava body revealed behind the wall face");
-        assertTrue(visibility.isVisible(13, 16, 18), "connected lava body revealed at the far corner");
+        assertFalse(visibility.isVisible(15, 16, 14),
+                "connected liquid behind the wall must stay hidden");
+        assertFalse(visibility.isVisible(13, 16, 18),
+                "far liquid corner in the flooded shaft must stay hidden");
     }
 
     @Test

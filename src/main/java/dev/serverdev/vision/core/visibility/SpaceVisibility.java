@@ -85,9 +85,6 @@ public final class SpaceVisibility {
         final ConcurrentLinkedQueue<Long> changedBlocks = new ConcurrentLinkedQueue<>();
         final LongHashSet visited = new LongHashSet(1 << 14);
         final LongArrayDeque queue = new LongArrayDeque(1 << 14);
-        /** Connected liquid body flood seeded from visible liquid cells. */
-        final LongHashSet liquidVisited = new LongHashSet(1 << 10);
-        final LongArrayDeque liquidQueue = new LongArrayDeque(1 << 10);
         /** Solid cells whose penetration probe already ran in this pass. */
         final LongHashSet penetrated = new LongHashSet(1 << 10);
         /** Bounded corner-prediction shell for this pass. */
@@ -157,8 +154,6 @@ public final class SpaceVisibility {
             changedBlocks.clear();
             visited.clear();
             queue.clear();
-            liquidVisited.clear();
-            liquidQueue.clear();
             penetrated.clear();
             prediction.clear();
             shared.clear();
@@ -390,7 +385,7 @@ public final class SpaceVisibility {
         while (true) {
             if ((visits & 31) == 0
                     && (visits >= maxVisits || (deadlineNanos != 0L && System.nanoTime() >= deadlineNanos))) {
-                incomplete = !state.rayComplete || !state.queue.isEmpty() || !state.liquidQueue.isEmpty();
+                incomplete = !state.rayComplete || !state.queue.isEmpty();
                 break;
             }
             if (!state.rayComplete) {
@@ -409,38 +404,6 @@ public final class SpaceVisibility {
                 castRay(probe, state, ex, ey, ez, minY, maxY, rdx, rdy, rdz, castDistance);
                 if (state.rayIndex >= rayCount) {
                     state.rayComplete = true;
-                }
-                visits++;
-                continue;
-            }
-            if (!state.liquidQueue.isEmpty()) {
-                // Reveal a whole connected liquid body once any part of it is
-                // visible. Hidden lakes never seed this flood, so they stay
-                // hidden with fill.
-                long liquidCell = state.liquidQueue.pollFirst();
-                int lx = unpackX(liquidCell);
-                int ly = unpackY(liquidCell);
-                int lz = unpackZ(liquidCell);
-                if ((probe.flags(lx, ly, lz) & BlockFlags.LIQUID) != 0) {
-                    for (int face = 0; face < 6; face++) {
-                        int nx = lx + DX[face];
-                        int ny = ly + DY[face];
-                        int nz = lz + DZ[face];
-                        if (ny < minY || ny >= maxY) {
-                            continue;
-                        }
-                        if ((probe.flags(nx, ny, nz) & BlockFlags.LIQUID) == 0) {
-                            continue;
-                        }
-                        if (!isHideable(probe, nx, ny, nz)) {
-                            continue;
-                        }
-                        long nk = key(nx, ny, nz);
-                        if (state.liquidVisited.add(nk)) {
-                            markVisible(probe, state, state.masks, nx, ny, nz, minY, maxY);
-                            state.liquidQueue.addLast(nk);
-                        }
-                    }
                 }
                 visits++;
                 continue;
@@ -471,9 +434,7 @@ public final class SpaceVisibility {
                     // expanded through. Probes for thin mineshaft columns may
                     // reveal a same-mine air pocket behind this block.
                     markVisible(probe, state, state.masks, nx, ny, nz, minY, maxY);
-                    if ((flags & BlockFlags.LIQUID) != 0) {
-                        enqueueLiquid(probe, state, nx, ny, nz, minY, maxY);
-                    } else {
+                    if ((flags & BlockFlags.LIQUID) == 0) {
                         tryPenetrate(probe, state, ex, ey, ez, nx, ny, nz, rayDistance, minY, maxY);
                     }
                     continue;
@@ -507,9 +468,6 @@ public final class SpaceVisibility {
                 if (lineClear(probe, ex, ey, ez, nx + 0.5, ny + 0.5, nz + 0.5)) {
                     markCore(probe, state, nx, ny, nz, minY, maxY);
                     state.queue.addLast(neighbour);
-                    if ((flags & BlockFlags.LIQUID) != 0) {
-                        enqueueLiquid(probe, state, nx, ny, nz, minY, maxY);
-                    }
                 } else {
                     // The shared face is open, so the player sees at least the
                     // first slice of this cell even though its centre is around
@@ -584,8 +542,6 @@ public final class SpaceVisibility {
         state.eyeZ = eyeZ;
         state.visited.clear();
         state.queue.clear();
-        state.liquidVisited.clear();
-        state.liquidQueue.clear();
         state.penetrated.clear();
         state.prediction.reset(predictionSettings, world.minHeight(), world.maxHeight(), eyeX, eyeY, eyeZ);
         state.rayIndex = 0;
@@ -623,9 +579,7 @@ public final class SpaceVisibility {
         VoxelRaycaster.traceVoxels(probe, eyeX, eyeY, eyeZ, dx, dy, dz, rayDistance, (x, y, z, flags) -> {
             if ((flags & BlockFlags.OCCLUDING) != 0) {
                 markVisible(probe, state, state.masks, x, y, z, minY, maxY);
-                if ((flags & BlockFlags.LIQUID) != 0) {
-                    enqueueLiquid(probe, state, x, y, z, minY, maxY);
-                } else {
+                if ((flags & BlockFlags.LIQUID) == 0) {
                     tryPenetrate(probe, state, eyeX, eyeY, eyeZ, x, y, z, rayDistance, minY, maxY);
                 }
                 return false;
@@ -733,9 +687,6 @@ public final class SpaceVisibility {
                 markCore(probe, state, x, y, z, minY, maxY);
                 state.visited.add(cell);
                 state.queue.addLast(cell);
-                if ((flags & BlockFlags.LIQUID) != 0) {
-                    enqueueLiquid(probe, state, x, y, z, minY, maxY);
-                }
             }
             return;
         }
@@ -793,7 +744,14 @@ public final class SpaceVisibility {
             if (y < minY || y >= maxY || !isHideable(probe, x, y, z)) {
                 return false;
             }
-            if ((probe.flags(x, y, z) & BlockFlags.OCCLUDING) != 0) {
+            int flags = probe.flags(x, y, z);
+            if ((flags & BlockFlags.OCCLUDING) != 0) {
+                return false;
+            }
+            // Corner prediction is for air pockets around bends, not for
+            // spreading through a connected liquid body: entering a flooded
+            // mineshaft must not reveal the whole hidden water tunnel.
+            if ((flags & BlockFlags.LIQUID) != 0) {
                 return false;
             }
             return !isMarked(state.masks, x, y, z);
@@ -803,18 +761,6 @@ public final class SpaceVisibility {
         public void reveal(int x, int y, int z) {
             markVisible(probe, state, state.masks, x, y, z, minY, maxY);
             markAdjacentFaces(probe, state, x, y, z, minY, maxY);
-        }
-    }
-
-    private static void enqueueLiquid(VoxelWorld.Probe probe, State state, int x, int y, int z,
-                                      int minY, int maxY) {
-        if (!isHideable(probe, x, y, z)) {
-            return;
-        }
-        long cell = key(x, y, z);
-        if (state.liquidVisited.add(cell)) {
-            markVisible(probe, state, state.masks, x, y, z, minY, maxY);
-            state.liquidQueue.addLast(cell);
         }
     }
 
