@@ -17,6 +17,13 @@ import java.util.Map;
  * of sampled.</p>
  */
 public final class VisibilityEngine {
+    /**
+     * Covers the corners of a 16-chunk view distance (16 * 16 * sqrt(2) is
+     * about 362 blocks) and leaves headroom for larger configured views.
+     * Chunks that are not loaded still stop the pass at the cached edge.
+     */
+    public static final double MAX_VISIBLE_DISTANCE = 512.0;
+
     private final VisibilitySettings settings;
     private final double[] rayDirections;
     private volatile String lastTiming = "";
@@ -44,8 +51,8 @@ public final class VisibilityEngine {
                                                double restartDistance, long deadlineNanos, int maxSections) {
         long t0 = System.nanoTime();
         SpaceVisibility.Result result = SpaceVisibility.expand(world, state, eyeX, eyeY, eyeZ,
-                deadlineNanos, 250_000, rayDirections, settings.rayCount(), 256.0, restartDistance,
-                maxSections, settings.prediction());
+                deadlineNanos, 250_000, rayDirections, settings.rayCount(), MAX_VISIBLE_DISTANCE,
+                restartDistance, maxSections, settings.prediction());
         lastTiming = String.format("space=%.2fms sections=%d visits=%d%s",
                 (System.nanoTime() - t0) / 1e6, result.masks().size(), result.visits(),
                 result.incomplete() ? " (resuming)" : "");

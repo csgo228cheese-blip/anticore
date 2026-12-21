@@ -188,8 +188,12 @@ public final class SpaceVisibility {
     private static final int[] DY = {0, 0, 1, -1, 0, 0};
     private static final int[] DZ = {0, 0, 0, 0, 1, -1};
 
-    /** Default per-player explored-section cap (about 1 MiB of mask arrays). */
-    public static final int DEFAULT_MAX_SECTIONS = 2048;
+    /**
+     * Default per-player explored-section cap. A 16-chunk view has 1089 chunk
+     * columns; several visible sections per column can exceed the old 2048 cap
+     * long before the view edge, which masked far ores and caves back to stone.
+     */
+    public static final int DEFAULT_MAX_SECTIONS = 8192;
 
     public static Result expand(VoxelWorld world, State state, double eyeX, double eyeY, double eyeZ,
                                 long deadlineNanos, int maxVisits, double[] rayDirections, int rayCount,

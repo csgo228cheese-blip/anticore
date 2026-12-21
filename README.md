@@ -34,7 +34,9 @@ terrain cache, line-of-sight visibility or resend scheduler.
   Thin mineshaft columns are handled by a probe that crosses at most seven solid blocks: if it exits
   into air connected to the visible air (the same mine), that local area is revealed; air behind a
   real wall or in a sealed room stays hidden. A pass keeps its eye until it finishes, so moving does
-  not discard progress; already visible sections farther than 64 blocks are not re-walked.
+  not discard progress; already visible sections farther than 64 blocks are not re-walked. The pass
+  runs to 512 blocks (covering the corners of a 16-chunk view distance) and keeps up to 8192 visible
+  sections per player, so exposed cave walls and their ores remain visible out to the loaded edge.
 * **Landscape surface** — the surface of a column is its highest solid landscape block. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
   ground below them.
@@ -85,7 +87,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.0.jar`.
+The plugin is written to `target/AntiCore-1.7.1.jar`.
 
 ```bash
 mvn test
@@ -94,12 +96,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.0.jar` in `plugins/`.
+2. Put `AntiCore-1.7.1.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.0`).
+`com.github.csgo228cheese-blip:anticore:1.7.1`).
 
 ## Configuration
 
@@ -115,6 +117,7 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
 | `visibility.worker-threads` | `2` | Async visibility workers (0 = main thread, capped at cores / 2) |
 | `visibility.persistence-ticks` | `-1` | How long explored sections stay revealed (-1 = whole session) |
+| `visibility.max-cached-sections` | `8192` | Per-player explored-section cap; 8192 covers a 16-chunk view |
 | `visibility.shared-cache.enabled` | `true` | Share completed visibility snapshots between players at the same eye cell |
 | `visibility.shared-cache.max-entries` | `32` | Bounded LRU shared snapshots (0 disables storage) |
 | `visibility.shared-cache.cell-size` | `1.0` | Eye cell size in blocks used as the shared-cache key |
@@ -134,7 +137,8 @@ compile against this artifact (`provided` scope, published through JitPack as
 Legacy keys `visibility.near-radius`, `visibility.dilation-radius` and
 `visibility.backfill-depth` are still parsed for old configs but do not change the line-of-sight
 reveal. A `config-version: 2` file is migrated in memory: old default values are upgraded to the
-v3 defaults above while comments and explicit custom values stay untouched.
+v3 defaults above while comments and explicit custom values stay untouched. Legacy
+`max-cached-sections: 2048` is upgraded to `8192` as well.
 
 | `worlds.<name>` | `true` | Per-world switch |
 | `debug` | `false` | Verbose per-chunk/resend logging |

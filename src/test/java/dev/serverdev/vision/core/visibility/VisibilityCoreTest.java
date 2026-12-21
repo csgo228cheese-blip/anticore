@@ -54,6 +54,8 @@ class VisibilityCoreTest {
         assertEquals(20, settings.prediction().depth());
         assertEquals(64.0, settings.prediction().eyeRadius());
         assertEquals(24576, settings.prediction().maxCells());
+        assertEquals(8192, SpaceVisibility.DEFAULT_MAX_SECTIONS);
+        assertEquals(512.0, VisibilityEngine.MAX_VISIBLE_DISTANCE);
         assertEquals(8, new VisibilitySettings(40, 6, 16, 512, 99).backfillDepth());
     }
 

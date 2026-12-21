@@ -52,8 +52,10 @@ visibility:
   persistence-ticks: -1
 
   # Per-player cap on explored 16x16x16 visibility sections kept for the
-  # session (oldest evicted first, roughly 512 bytes per section).
-  max-cached-sections: 2048
+  # session (oldest evicted first, roughly 512 bytes per section). 8192
+  # covers the visible terrain of a 16-chunk view distance; a lower cap can
+  # mask distant cave walls and ores back to stone.
+  max-cached-sections: 8192
 
   # Shared completed visibility snapshots for players at the same eye cell.
   # The first player computes the pass; other players in the same cell reuse

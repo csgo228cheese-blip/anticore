@@ -29,6 +29,8 @@ public final class ConfigLoader {
     private static final int LEGACY_LOOK_AHEAD_TICKS = 10;
     private static final double LEGACY_LOOK_AHEAD_MAX_BLOCKS = 8.0;
     private static final int LEGACY_LOOK_AHEAD_RAY_COUNT = 128;
+    private static final int LEGACY_MAX_CACHED_SECTIONS = 2048;
+    private static final int DEFAULT_MAX_CACHED_SECTIONS = 8192;
 
     private ConfigLoader() {
     }
@@ -139,7 +141,9 @@ public final class ConfigLoader {
                 clamp(yaml.getLong("visibility.max-millis-per-tick", 4L), 1L, 20L, logger, "visibility.max-millis-per-tick"),
                 workers,
                 clampSigned(yaml.getInt("visibility.persistence-ticks", -1), -1, 200_000, logger, "visibility.persistence-ticks"),
-                clamp(yaml.getInt("visibility.max-cached-sections", 2048), 64, 65536, logger, "visibility.max-cached-sections"),
+                clamp(migratedInt(yaml, "visibility.max-cached-sections", LEGACY_MAX_CACHED_SECTIONS,
+                                DEFAULT_MAX_CACHED_SECTIONS, legacy, logger),
+                        64, 65536, logger, "visibility.max-cached-sections"),
                 lookAhead,
                 resend,
                 entityInfo,

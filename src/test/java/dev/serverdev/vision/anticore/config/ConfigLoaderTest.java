@@ -30,6 +30,7 @@ class ConfigLoaderTest {
                 visibility:
                   update-interval-ticks: 2
                   movement-threshold: 2.0
+                  max-cached-sections: 2048
                   look-ahead:
                     enabled: false
                     ticks: 10
@@ -44,6 +45,7 @@ class ConfigLoaderTest {
         assertEquals(15, config.lookAhead().ticks());
         assertEquals(12.0, config.lookAhead().maxBlocks());
         assertEquals(512, config.lookAhead().rayCount());
+        assertEquals(8192, config.maxCachedSections());
     }
 
     @Test
@@ -53,6 +55,7 @@ class ConfigLoaderTest {
                 visibility:
                   update-interval-ticks: 5
                   movement-threshold: 1.5
+                  max-cached-sections: 4096
                   prediction:
                     depth: 14
                     eye-radius: 70.0
@@ -64,6 +67,7 @@ class ConfigLoaderTest {
                 """);
         assertEquals(5, config.updateIntervalTicks());
         assertEquals(1.5, config.movementThreshold());
+        assertEquals(4096, config.maxCachedSections());
         assertEquals(14, config.visibility().prediction().depth());
         assertEquals(70.0, config.visibility().prediction().eyeRadius());
         assertEquals(20000, config.visibility().prediction().maxCells());
@@ -79,6 +83,7 @@ class ConfigLoaderTest {
                 visibility:
                   update-interval-ticks: 4
                   movement-threshold: 2.0
+                  max-cached-sections: 2048
                   prediction:
                     depth: 10
                     eye-radius: 48.0
@@ -91,6 +96,7 @@ class ConfigLoaderTest {
                 """);
         assertEquals(4, config.updateIntervalTicks());
         assertEquals(2.0, config.movementThreshold());
+        assertEquals(2048, config.maxCachedSections());
         assertEquals(10, config.visibility().prediction().depth());
         assertEquals(48.0, config.visibility().prediction().eyeRadius());
         assertEquals(12288, config.visibility().prediction().maxCells());

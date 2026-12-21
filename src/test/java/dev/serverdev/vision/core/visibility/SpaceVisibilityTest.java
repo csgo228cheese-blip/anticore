@@ -151,6 +151,21 @@ class SpaceVisibilityTest {
         return result;
     }
 
+    private static SpaceVisibility.Result runToCompletion(VoxelWorld world, SpaceVisibility.State state,
+                                                          double eyeX, double eyeY, double eyeZ,
+                                                          double rayDistance) {
+        SpaceVisibility.Result result;
+        int guard = 0;
+        do {
+            long deadline = System.nanoTime() + 200_000_000L;
+            result = SpaceVisibility.expand(world, state, eyeX, eyeY, eyeZ, deadline,
+                    250_000, null, 0, rayDistance, 2.0);
+            guard++;
+        } while (result.incomplete() && guard < 10_000);
+        assertFalse(result.incomplete(), "pass did not complete");
+        return result;
+    }
+
     private static PlayerVisibility visibilityOf(SpaceVisibility.Result result) {
         PlayerVisibility visibility = new PlayerVisibility(java.util.UUID.randomUUID());
         visibility.publish(result.masks(), 0, 0, 0, 0, 0);
@@ -182,6 +197,29 @@ class SpaceVisibilityTest {
         // Every underground cell is visible: the gaps between any sampling
         // rays must be filled, not just the ray lines.
         assertEquals(33 * 32 * 33, totalBits(result));
+    }
+
+    @Test
+    void wallFacesAreVisibleAcrossTheWholeLoadedViewDistance() {
+        GridWorld world = new GridWorld(320, 33, 33, 31);
+        for (int x = 0; x < 320; x++) {
+            for (int y = 0; y <= 31; y++) {
+                for (int z = 0; z < 33; z++) {
+                    world.solid(x, y, z);
+                }
+            }
+        }
+        for (int x = 10; x <= 310; x++) {
+            world.set(x, 16, 16, AIR);
+        }
+        SpaceVisibility.State state = new SpaceVisibility.State();
+        SpaceVisibility.Result result = runToCompletion(world, state, 10.5, 16.62, 16.5, 512.0);
+        PlayerVisibility visibility = visibilityOf(result);
+
+        assertTrue(visibility.isVisible(300, 16, 16), "far tunnel air is visible");
+        assertTrue(visibility.isVisible(300, 16, 15),
+                "a far wall face (the cell AntiXray restores an ore from) is visible");
+        assertTrue(visibility.isVisible(300, 17, 16), "far floor/ceiling faces are visible");
     }
 
     @Test
