@@ -504,6 +504,7 @@ class SpaceVisibilityTest {
         PlayerVisibility visibility = visibilityOf(moved);
 
         assertTrue(visibility.isVisible(8, 16, 16), "explored room stays revealed");
+        assertFalse(moved.cacheable(), "a state that moved its eye must not be shared as a fresh snapshot");
         assertTrue(visibility.isVisible(24, 16, 16), "new room is revealed from the new eye");
     }
 

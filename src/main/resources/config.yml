@@ -52,6 +52,18 @@ visibility:
   # session (oldest evicted first, roughly 512 bytes per section).
   max-cached-sections: 2048
 
+  # Shared completed visibility snapshots for players at the same eye cell.
+  # The first player computes the pass; other players in the same cell reuse
+  # its immutable mask arrays and keep no private SpaceVisibility.State until
+  # they need a private pass. Entries are invalidated by terrain/block edits.
+  shared-cache:
+    enabled: true
+    # Bounded LRU snapshots kept in memory (each snapshot shares its arrays
+    # with the players using it; 0 disables storing).
+    max-entries: 32
+    # Eye cell size in blocks (0.25..16). 1.0 shares players in the same block.
+    cell-size: 1.0
+
   # Bounded corner-prediction shell. Predicted cells are visible media only
   # (never expansion seeds), so a corner reveals its immediate surroundings
   # without leaking through walls or cascading across later passes.

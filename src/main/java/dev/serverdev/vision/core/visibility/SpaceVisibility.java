@@ -112,6 +112,11 @@ public final class SpaceVisibility {
         boolean complete;
         /** A block edit arrived while a pass was mid-flight; rerun once it finishes. */
         boolean pendingTerrainRestart;
+        /**
+         * True while every pass in this state has used the same eye. Only such
+         * a state can produce a history-free snapshot for the shared cache.
+         */
+        boolean cacheable = true;
         volatile long chunkGeneration;
         long castGeneration;
 
@@ -126,6 +131,22 @@ public final class SpaceVisibility {
 
         public int exploredSections() {
             return masks.size();
+        }
+
+        public double passEyeX() {
+            return eyeX;
+        }
+
+        public double passEyeY() {
+            return eyeY;
+        }
+
+        public double passEyeZ() {
+            return eyeZ;
+        }
+
+        public boolean cacheable() {
+            return cacheable;
         }
 
         public void clear() {
@@ -147,12 +168,18 @@ public final class SpaceVisibility {
             rayComplete = true;
             complete = false;
             pendingTerrainRestart = false;
+            cacheable = true;
             castGeneration = -1;
         }
     }
 
     public record Result(Map<Long, long[]> masks, long[] changedSections,
-                         boolean passComplete, boolean incomplete, long visits) {
+                         boolean passComplete, boolean incomplete, long visits, boolean cacheable) {
+        /** Legacy five-field constructor for callers compiled against older versions. */
+        public Result(Map<Long, long[]> masks, long[] changedSections,
+                      boolean passComplete, boolean incomplete, long visits) {
+            this(masks, changedSections, passComplete, incomplete, visits, true);
+        }
     }
 
     private static final int[] DX = {1, -1, 0, 0, 0, 0};
@@ -421,7 +448,7 @@ public final class SpaceVisibility {
         if (changedCount != changedSections.length) {
             changedSections = Arrays.copyOf(changedSections, changedCount);
         }
-        return new Result(snapshot, changedSections, state.complete, incomplete, visits);
+        return new Result(snapshot, changedSections, state.complete, incomplete, visits, state.cacheable);
     }
 
     /**
@@ -434,6 +461,12 @@ public final class SpaceVisibility {
                                 double[] rayDirections, int rayCount, double rayDistance,
                                 PredictionSettings predictionSettings) {
         VoxelWorld.Probe probe = world.probe();
+        if (!Double.isNaN(state.eyeX)
+                && (state.eyeX != eyeX || state.eyeY != eyeY || state.eyeZ != eyeZ)) {
+            // Moving the pass eye mixes cells from different viewpoints into
+            // one mask map; that state must not be shared with another player.
+            state.cacheable = false;
+        }
         state.eyeX = eyeX;
         state.eyeY = eyeY;
         state.eyeZ = eyeZ;

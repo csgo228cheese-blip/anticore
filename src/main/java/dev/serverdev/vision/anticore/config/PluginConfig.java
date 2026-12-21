@@ -17,6 +17,7 @@ public record PluginConfig(
         LookAhead lookAhead,
         Resend resend,
         EntityInfo entityInfo,
+        SharedCache sharedCache,
         Map<String, Boolean> worlds,
         boolean debug
 ) {
@@ -27,6 +28,9 @@ public record PluginConfig(
     }
 
     public record EntityInfo(boolean spoofVisible) {
+    }
+
+    public record SharedCache(boolean enabled, int maxEntries, double cellSize) {
     }
 
     public boolean worldEnabled(String worldName) {

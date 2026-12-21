@@ -65,6 +65,14 @@ public final class ConfigLoader {
                 yaml.getBoolean("entity-info.spoof-visible", true)
         );
 
+        PluginConfig.SharedCache sharedCache = new PluginConfig.SharedCache(
+                yaml.getBoolean("visibility.shared-cache.enabled", true),
+                clamp(yaml.getInt("visibility.shared-cache.max-entries", 32), 0, 4096,
+                        logger, "visibility.shared-cache.max-entries"),
+                clamp(yaml.getDouble("visibility.shared-cache.cell-size", 1.0), 0.25, 16.0,
+                        logger, "visibility.shared-cache.cell-size")
+        );
+
         Map<String, Boolean> worlds = new HashMap<>();
         ConfigurationSection worldSection = yaml.getConfigurationSection("worlds");
         if (worldSection != null) {
@@ -86,6 +94,7 @@ public final class ConfigLoader {
                 lookAhead,
                 resend,
                 entityInfo,
+                sharedCache,
                 Map.copyOf(worlds),
                 yaml.getBoolean("debug", false)
         );

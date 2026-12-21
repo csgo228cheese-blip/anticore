@@ -45,6 +45,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Look-ahead** - optional second pass at the extrapolated position; disabled by default.
 * **Persistence** - sections stay revealed for the session by default (`persistence-ticks: -1`), so
   returning through a known tunnel never pops the fill back in.
+* **Shared visibility cache** - completed snapshots from a fresh single-eye pass are kept in a
+  bounded LRU keyed by world + quantized eye cell and invalidated by terrain/block edits. Other
+  players joining at the same cell reuse the immutable mask arrays without a private
+  `SpaceVisibility.State` (RAM saving) and without repeating the line-of-sight pass; moving
+  players get their own state and a full client diff when they leave the cached cell.
 * **Async compute** - line-of-sight evaluation runs on a bounded worker pool. The main thread only
   snapshots positions, publishes finished snapshots and diffs the sections that actually changed.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
@@ -76,7 +81,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.5.2.jar`.
+The plugin is written to `target/AntiCore-1.6.0.jar`.
 
 ```bash
 mvn test
@@ -85,12 +90,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.5.2.jar` in `plugins/`.
+2. Put `AntiCore-1.6.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.5.2`).
+`com.github.csgo228cheese-blip:anticore:1.6.0`).
 
 ## Configuration
 
@@ -106,6 +111,9 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.max-millis-per-tick` | `4` | Soft main-thread budget for scheduling/publishing |
 | `visibility.worker-threads` | `2` | Async visibility workers (0 = main thread, capped at cores / 2) |
 | `visibility.persistence-ticks` | `-1` | How long explored sections stay revealed (-1 = whole session) |
+| `visibility.shared-cache.enabled` | `true` | Share completed visibility snapshots between players at the same eye cell |
+| `visibility.shared-cache.max-entries` | `32` | Bounded LRU shared snapshots (0 disables storage) |
+| `visibility.shared-cache.cell-size` | `1.0` | Eye cell size in blocks used as the shared-cache key |
 | `visibility.prediction.enabled` | `true` | Bounded corner-prediction shell around visible air |
 | `visibility.prediction.depth` | `10` | Maximum graph distance through open cells from visible air |
 | `visibility.prediction.eye-radius` | `48.0` | Maximum distance of a predicted cell from the eye |

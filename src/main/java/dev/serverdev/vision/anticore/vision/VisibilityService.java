@@ -16,6 +16,7 @@ import dev.serverdev.vision.anticore.packet.PacketGuard;
 import dev.serverdev.vision.anticore.world.WorldCache;
 import dev.serverdev.vision.core.block.BlockFlags;
 import dev.serverdev.vision.core.visibility.PlayerVisibility;
+import dev.serverdev.vision.core.visibility.SharedVisibilityCache;
 import dev.serverdev.vision.core.visibility.SpaceVisibility;
 import dev.serverdev.vision.core.visibility.VisibilityBuffer;
 import dev.serverdev.vision.core.visibility.VisibilityEngine;
@@ -67,7 +68,11 @@ public final class VisibilityService {
          */
         long generation = SESSION_SEQUENCE.incrementAndGet();
         final VisibilityBuffer buffer = new VisibilityBuffer();
-        volatile SpaceVisibility.State space = new SpaceVisibility.State();
+        /**
+         * Null while the player is served by the shared snapshot cache; a
+         * state is created lazily only when this player needs a private pass.
+         */
+        volatile SpaceVisibility.State space;
         boolean spaceIncomplete;
         /** Sections changed by unpublished partial passes of the current pass. */
         final Set<Long> pendingChanged = new HashSet<>();
@@ -100,6 +105,12 @@ public final class VisibilityService {
         long joinAtNanos;
         long lastHeldNanos;
         boolean holdEnded;
+        /** Shared cache claim held while this runtime builds the first stable snapshot. */
+        boolean claimHeld;
+        UUID claimWorldId;
+        double claimEyeX;
+        double claimEyeY;
+        double claimEyeZ;
         final Set<Long> heldChunks = new HashSet<>();
         final Map<Long, WorldCache.CachedColumn> heldColumns = new HashMap<>();
         final List<Long> initialQueue = new ArrayList<>();
@@ -109,7 +120,8 @@ public final class VisibilityService {
     private record Computed(UUID playerId, long generation, Map<Long, long[]> masks,
                             long[] changedSections, boolean passComplete,
                             double eyeX, double eyeY, double eyeZ, float yaw, float pitch,
-                            long nanos, boolean incomplete, Throwable error) {
+                            long nanos, boolean incomplete, Throwable error, boolean fromCache,
+                            boolean cacheable, boolean cacheReady) {
     }
 
     private record DirtyBlock(UUID worldId, int x, int y, int z) {
@@ -124,6 +136,7 @@ public final class VisibilityService {
     private final ExecutorService workers;
     private final Map<UUID, PlayerVisibility> states = new ConcurrentHashMap<>();
     private final Map<UUID, RuntimeState> runtimes = new ConcurrentHashMap<>();
+    private final SharedVisibilityCache sharedCache;
     private final ConcurrentLinkedQueue<Computed> completed = new ConcurrentLinkedQueue<>();
     private final ConcurrentLinkedQueue<DirtyBlock> dirtyBlocks = new ConcurrentLinkedQueue<>();
     /**
@@ -154,6 +167,9 @@ public final class VisibilityService {
         this.worlds = worlds;
         this.layers = layers;
         this.config = config;
+        PluginConfig.SharedCache cacheConfig = config.sharedCache();
+        this.sharedCache = new SharedVisibilityCache(cacheConfig.enabled(), cacheConfig.maxEntries(),
+                cacheConfig.cellSize());
         rebuildEngines(config);
         int threads = config.workerThreads();
         this.workers = threads <= 0 ? null : Executors.newFixedThreadPool(threads, runnable -> {
@@ -170,6 +186,9 @@ public final class VisibilityService {
 
     public void reload(PluginConfig config) {
         this.config = config;
+        PluginConfig.SharedCache cacheConfig = config.sharedCache();
+        sharedCache.configure(cacheConfig.enabled(), cacheConfig.maxEntries(), cacheConfig.cellSize());
+        sharedCache.clear();
         rebuildEngines(config);
     }
 
@@ -200,6 +219,7 @@ public final class VisibilityService {
     public void onJoin(Player player) {
         getOrCreate(player);
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
+        releaseClaim(runtime);
         runtime.generation = SESSION_SEQUENCE.incrementAndGet();
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
@@ -207,6 +227,8 @@ public final class VisibilityService {
         runtime.previousEyeX = 0.0;
         runtime.previousEyeY = 0.0;
         runtime.previousEyeZ = 0.0;
+        runtime.space = null;
+        runtime.spaceIncomplete = false;
         runtime.dirty = true;
         runtime.fullDiff = false;
         runtime.joining = true;
@@ -223,6 +245,7 @@ public final class VisibilityService {
         states.remove(player.getUniqueId());
         RuntimeState runtime = runtimes.remove(player.getUniqueId());
         if (runtime != null) {
+            releaseClaim(runtime);
             runtime.generation++;
             runtime.buffer.clear();
             runtime.heldChunks.clear();
@@ -241,6 +264,7 @@ public final class VisibilityService {
         PlayerVisibility visibility = getOrCreate(player);
         visibility.clear();
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
+        releaseClaim(runtime);
         runtime.generation++;
         runtime.inFlight = false;
         // Keep the explored-section buffer: a same-world teleport must not wipe
@@ -253,6 +277,7 @@ public final class VisibilityService {
         runtime.pendingResends.clear();
         runtime.joining = false;
         runtime.holdEnded = false;
+        runtime.spaceIncomplete = false;
         runtime.heldChunks.clear();
         runtime.heldColumns.clear();
         runtime.initialQueue.clear();
@@ -266,10 +291,11 @@ public final class VisibilityService {
         PlayerVisibility visibility = getOrCreate(player);
         visibility.clear();
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
+        releaseClaim(runtime);
         runtime.generation++;
         runtime.inFlight = false;
         runtime.buffer.clear();
-        runtime.space = new SpaceVisibility.State();
+        runtime.space = null;
         runtime.spaceIncomplete = false;
         runtime.previous = Map.of();
         runtime.pendingChanged.clear();
@@ -305,7 +331,9 @@ public final class VisibilityService {
             runtime.heldColumns.put(key, cached);
         }
         runtime.lastHeldNanos = System.nanoTime();
-        runtime.space.chunkLoaded();
+        if (runtime.space != null) {
+            runtime.space.chunkLoaded();
+        }
         runtime.dirty = true;
         return true;
     }
@@ -387,7 +415,9 @@ public final class VisibilityService {
                 if (dx * dx + dy * dy + dz * dz > radiusSq) {
                     continue;
                 }
-                runtime.space.blockChanged(block.x(), block.y(), block.z());
+                if (runtime.space != null) {
+                    runtime.space.blockChanged(block.x(), block.y(), block.z());
+                }
                 markDirty(player);
             }
         }
@@ -454,6 +484,7 @@ public final class VisibilityService {
             return;
         }
         UUID playerId = player.getUniqueId();
+        UUID worldId = world.getUID();
         long generation = runtime.generation;
         double eyeX = runtime.eyeX;
         double eyeY = runtime.eyeY;
@@ -463,29 +494,89 @@ public final class VisibilityService {
         double velX = runtime.velX;
         double velY = runtime.velY;
         double velZ = runtime.velZ;
+        long terrainVersion = data.visibilityVersion();
         SpaceVisibility.State space = runtime.space;
+        if (space == null) {
+            if (sharedCache.storing()) {
+                SharedVisibilityCache.Snapshot hit = sharedCache.get(worldId, terrainVersion, eyeX, eyeY, eyeZ);
+                if (hit != null) {
+                    publishCached(player, runtime, hit, eyeX, eyeY, eyeZ, yaw, pitch);
+                    return;
+                }
+                if (!sharedCache.tryBegin(worldId, terrainVersion, eyeX, eyeY, eyeZ)) {
+                    // Another player is already computing this eye cell; retry
+                    // on a later tick and take that cache hit.
+                    return;
+                }
+                runtime.claimHeld = true;
+                runtime.claimWorldId = worldId;
+                runtime.claimEyeX = eyeX;
+                runtime.claimEyeY = eyeY;
+                runtime.claimEyeZ = eyeZ;
+            }
+            space = new SpaceVisibility.State();
+            runtime.space = space;
+            if (!runtime.joining) {
+                // A cache-backed player had no private state before; the first
+                // private pass must diff against the cached client snapshot.
+                runtime.fullDiff = true;
+            }
+        }
+        final SpaceVisibility.State passSpace = space;
         if (workers == null) {
-            Computed computed = compute(playerId, generation, data, space, eyeX, eyeY, eyeZ, yaw, pitch,
-                    velX, velY, velZ, System.nanoTime() + 80_000_000L);
+            Computed computed;
+            try {
+                computed = compute(playerId, generation, data, passSpace, eyeX, eyeY, eyeZ, yaw, pitch,
+                        velX, velY, velZ, System.nanoTime() + 80_000_000L);
+            } catch (RuntimeException | Error error) {
+                releaseClaim(runtime);
+                throw error;
+            }
             publish(computed);
             return;
         }
         runtime.inFlight = true;
-        workers.execute(() -> {
-            // Start the budget when the worker actually runs. A queued task
-            // whose main-thread deadline already expired used to abort with
-            // zero rays and publish an empty (all-stone) snapshot.
-            long workerDeadline = System.nanoTime() + 80_000_000L;
-            Computed computed;
-            try {
-                computed = compute(playerId, generation, data, space, eyeX, eyeY, eyeZ, yaw, pitch,
-                        velX, velY, velZ, workerDeadline);
-            } catch (Throwable error) {
-                computed = new Computed(playerId, generation, Map.of(), new long[0], false,
-                        eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error);
-            }
-            completed.add(computed);
-        });
+        try {
+            workers.execute(() -> {
+                // Start the budget when the worker actually runs. A queued task
+                // whose main-thread deadline already expired used to abort with
+                // zero rays and publish an empty (all-stone) snapshot.
+                long workerDeadline = System.nanoTime() + 80_000_000L;
+                Computed computed;
+                try {
+                    computed = compute(playerId, generation, data, passSpace, eyeX, eyeY, eyeZ, yaw, pitch,
+                            velX, velY, velZ, workerDeadline);
+                } catch (Throwable error) {
+                    computed = new Computed(playerId, generation, Map.of(), new long[0], false,
+                            eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error, false, false, false);
+                }
+                completed.add(computed);
+            });
+        } catch (RuntimeException error) {
+            runtime.inFlight = false;
+            releaseClaim(runtime);
+            throw error;
+        }
+    }
+
+    private void releaseClaim(RuntimeState runtime) {
+        if (runtime.claimHeld) {
+            sharedCache.end(runtime.claimWorldId, 0L, runtime.claimEyeX, runtime.claimEyeY, runtime.claimEyeZ);
+            runtime.claimHeld = false;
+        }
+    }
+
+    private void publishCached(Player player, RuntimeState runtime, SharedVisibilityCache.Snapshot snapshot,
+                               double eyeX, double eyeY, double eyeZ, float yaw, float pitch) {
+        if (!runtime.joining && runtime.previous != snapshot.masks()) {
+            // Only a different cached snapshot needs a full client diff; a
+            // repeated hit for the same snapshot (for example after initial
+            // chunk sends mark the runtime dirty) is a no-op.
+            runtime.fullDiff = true;
+        }
+        Computed computed = new Computed(player.getUniqueId(), runtime.generation, snapshot.masks(), new long[0],
+                true, eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, null, true, true, true);
+        publish(computed);
     }
 
     private void sampleVelocity(Player player, RuntimeState runtime) {
@@ -520,11 +611,22 @@ public final class VisibilityService {
                              double eyeX, double eyeY, double eyeZ, float yaw, float pitch,
                              double velX, double velY, double velZ, long deadline) {
         long start = System.nanoTime();
+        long terrainVersion = data.visibilityVersion();
         SpaceVisibility.Result result = engine.computeSpace(data, space, eyeX, eyeY, eyeZ,
                 config.movementThreshold(), deadline, config.maxCachedSections());
-        return new Computed(playerId, generation, result.masks(), result.changedSections(),
+        Map<Long, long[]> masks = result.masks();
+        boolean cacheReady = false;
+        if (result.passComplete() && result.cacheable() && sharedCache.storing()) {
+            SharedVisibilityCache.Snapshot snapshot = sharedCache.put(data.worldId(), terrainVersion,
+                    space.passEyeX(), space.passEyeY(), space.passEyeZ(), masks);
+            if (snapshot != null) {
+                masks = snapshot.masks();
+                cacheReady = data.visibilityVersion() == terrainVersion;
+            }
+        }
+        return new Computed(playerId, generation, masks, result.changedSections(),
                 result.passComplete(), eyeX, eyeY, eyeZ, yaw, pitch, System.nanoTime() - start,
-                result.incomplete(), null);
+                result.incomplete(), null, false, result.cacheable(), cacheReady);
     }
 
     private static Map<Long, long[]> merge(Map<Long, long[]> base, Map<Long, long[]> extra) {
@@ -568,9 +670,21 @@ public final class VisibilityService {
         }
         runtime.inFlight = false;
         if (computed.error() != null) {
+            releaseClaim(runtime);
             plugin.getLogger().log(Level.WARNING, "Visibility compute failed for " + computed.playerId(),
                     computed.error());
             return;
+        }
+        if (runtime.claimHeld) {
+            if (!computed.cacheable() || computed.cacheReady()) {
+                releaseClaim(runtime);
+            } else {
+                // The terrain revision changed while this pass ran (initial
+                // chunks or an edit). Keep the claim and one builder state so
+                // waiters at this cell do not each start a duplicate state;
+                // the next pass will publish the stable snapshot.
+                runtime.dirty = true;
+            }
         }
         Player player = Bukkit.getPlayer(computed.playerId());
         if (player == null || !player.isOnline()) {
@@ -599,15 +713,20 @@ public final class VisibilityService {
         double previousEyeX = runtime.previousEyeX;
         double previousEyeY = runtime.previousEyeY;
         double previousEyeZ = runtime.previousEyeZ;
-        visibility.publish(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
-                computed.yaw(), computed.pitch());
+        if (computed.fromCache()) {
+            visibility.publishShared(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
+                    computed.yaw(), computed.pitch());
+        } else {
+            visibility.publish(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
+                    computed.yaw(), computed.pitch());
+            computeCount.increment();
+            totalComputeNanos.add(computed.nanos());
+        }
         runtime.previous = merged;
         runtime.previousEyeX = computed.eyeX();
         runtime.previousEyeY = computed.eyeY();
         runtime.previousEyeZ = computed.eyeZ();
         runtime.dirty = false;
-        computeCount.increment();
-        totalComputeNanos.add(computed.nanos());
         if (runtime.joining) {
             runtime.pendingChanged.clear();
             // A completed BFS pass is enough to mask the held columns even if
@@ -1029,6 +1148,20 @@ public final class VisibilityService {
 
     public int workerThreads() {
         return config.workerThreads();
+    }
+
+    public int sharedCachedStateSaves() {
+        int saved = 0;
+        for (RuntimeState runtime : runtimes.values()) {
+            if (runtime.space == null && !runtime.previous.isEmpty()) {
+                saved++;
+            }
+        }
+        return saved;
+    }
+
+    public SharedVisibilityCache.Stats sharedCacheStats() {
+        return sharedCache.stats();
     }
 
     private static double clamp(double value, double min, double max) {

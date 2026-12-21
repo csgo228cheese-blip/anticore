@@ -63,17 +63,7 @@ public final class PlayerVisibility {
 
     public void publish(Map<Long, long[]> newMasks, double eyeX, double eyeY, double eyeZ, float yaw, float pitch) {
         this.masks = newMasks == null || newMasks.isEmpty() ? Collections.emptyMap() : Map.copyOf(newMasks);
-        if (this.masks.isEmpty()) {
-            this.chunks = Collections.emptySet();
-        } else {
-            java.util.Set<Long> set = new java.util.HashSet<>();
-            for (Long key : this.masks.keySet()) {
-                int cx = (int) (key >> 38);
-                int cz = (int) ((key << 26) >> 38);
-                set.add(chunkKey(cx, cz));
-            }
-            this.chunks = java.util.Set.copyOf(set);
-        }
+        this.chunks = chunksOf(this.masks);
         this.eyeX = eyeX;
         this.eyeY = eyeY;
         this.eyeZ = eyeZ;
@@ -81,6 +71,37 @@ public final class PlayerVisibility {
         this.pitch = pitch;
         this.lastComputeNanos = System.nanoTime();
         this.epoch++;
+    }
+
+    /**
+     * Publishes an already immutable, shared mask map without copying it.
+     * Used by the shared visibility cache; the caller must keep the map
+     * immutable (arrays are copy-on-write in {@link SpaceVisibility}).
+     */
+    public void publishShared(Map<Long, long[]> sharedMasks, double eyeX, double eyeY, double eyeZ,
+                              float yaw, float pitch) {
+        this.masks = sharedMasks == null || sharedMasks.isEmpty() ? Collections.emptyMap() : sharedMasks;
+        this.chunks = chunksOf(this.masks);
+        this.eyeX = eyeX;
+        this.eyeY = eyeY;
+        this.eyeZ = eyeZ;
+        this.yaw = yaw;
+        this.pitch = pitch;
+        this.lastComputeNanos = System.nanoTime();
+        this.epoch++;
+    }
+
+    private static java.util.Set<Long> chunksOf(Map<Long, long[]> masks) {
+        if (masks.isEmpty()) {
+            return Collections.emptySet();
+        }
+        java.util.Set<Long> set = new java.util.HashSet<>();
+        for (Long key : masks.keySet()) {
+            int cx = (int) (key >> 38);
+            int cz = (int) ((key << 26) >> 38);
+            set.add(chunkKey(cx, cz));
+        }
+        return java.util.Set.copyOf(set);
     }
 
     public Map<Long, long[]> masks() {

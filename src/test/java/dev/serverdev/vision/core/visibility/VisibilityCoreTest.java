@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class VisibilityCoreTest {
@@ -67,6 +68,16 @@ class VisibilityCoreTest {
         assertTrue(merged.containsKey(11L));
         assertTrue(buffer.merge(Map.of(), 3, 2).containsKey(11L));
         assertFalse(buffer.merge(Map.of(), 5, 2).containsKey(11L));
+    }
+
+    @Test
+    void publishSharedKeepsTheMapIdentityAndChunkIndex() {
+        PlayerVisibility visibility = new PlayerVisibility(UUID.randomUUID());
+        Map<Long, long[]> masks = Map.of(PlayerVisibility.sectionKey(2, 3, 4), new long[]{1L});
+        visibility.publishShared(masks, 1.5, 2.5, 3.5, 0f, 0f);
+        assertSame(masks, visibility.masks());
+        assertTrue(visibility.hasVisibilityInChunk(2, 3));
+        assertTrue(visibility.isVisible(32, 64, 48));
     }
 
     @Test

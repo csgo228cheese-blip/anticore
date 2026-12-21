@@ -19,8 +19,17 @@ public final class WorldData implements VoxelWorld {
     private final int sectionCount;
     private final BlockClassifier classifier;
     private final int defaultFillStateId;
+    private static final java.util.concurrent.atomic.AtomicLong VERSION_BASE =
+            new java.util.concurrent.atomic.AtomicLong();
+
     private final ConcurrentHashMap<Long, ChunkData> chunks = new ConcurrentHashMap<>();
     private final ThreadLocal<ChunkLookup> chunkLookup = ThreadLocal.withInitial(ChunkLookup::new);
+    /**
+     * Unique base per WorldData instance so a reloaded world with the same UUID
+     * can never match snapshots cached for the previous instance.
+     */
+    private final java.util.concurrent.atomic.AtomicLong visibilityVersion =
+            new java.util.concurrent.atomic.AtomicLong(VERSION_BASE.incrementAndGet() << 32);
     private volatile long chunksVersion;
 
     private static final class ChunkLookup {
@@ -112,6 +121,7 @@ public final class WorldData implements VoxelWorld {
     public ChunkData putChunk(ChunkData data) {
         ChunkData previous = chunks.put(chunkKey(data.chunkX(), data.chunkZ()), data);
         chunksVersion++;
+        visibilityVersion.incrementAndGet();
         return previous;
     }
 
@@ -119,6 +129,7 @@ public final class WorldData implements VoxelWorld {
         ChunkData previous = chunks.putIfAbsent(chunkKey(data.chunkX(), data.chunkZ()), data);
         if (previous == null) {
             chunksVersion++;
+            visibilityVersion.incrementAndGet();
         }
         return previous;
     }
@@ -127,6 +138,7 @@ public final class WorldData implements VoxelWorld {
         ChunkData previous = chunks.remove(chunkKey(chunkX, chunkZ));
         if (previous != null) {
             chunksVersion++;
+            visibilityVersion.incrementAndGet();
         }
         return previous;
     }
@@ -134,6 +146,12 @@ public final class WorldData implements VoxelWorld {
     public void clear() {
         chunks.clear();
         chunksVersion++;
+        visibilityVersion.incrementAndGet();
+    }
+
+    /** Monotonic terrain revision used to invalidate shared visibility snapshots. */
+    public long visibilityVersion() {
+        return visibilityVersion.get();
     }
 
     public int flags(int x, int y, int z) {
@@ -279,7 +297,12 @@ public final class WorldData implements VoxelWorld {
 
     public ChunkData.BlockUpdate applyBlockChange(int x, int y, int z, int stateId) {
         ChunkData data = chunkAt(x, z);
-        return data == null ? null : data.applyBlockChange(x, y, z, stateId);
+        if (data == null) {
+            return null;
+        }
+        ChunkData.BlockUpdate update = data.applyBlockChange(x, y, z, stateId);
+        visibilityVersion.incrementAndGet();
+        return update;
     }
 
     public void invalidateSection(int x, int y, int z) {
