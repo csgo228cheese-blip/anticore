@@ -3,10 +3,7 @@ package dev.serverdev.vision.core.world;
 import com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk;
 import dev.serverdev.vision.core.block.BlockClassifier;
 import dev.serverdev.vision.core.block.BlockFlags;
-import dev.serverdev.vision.core.util.LongArrayDeque;
-import dev.serverdev.vision.core.util.LongHashSet;
 
-import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
@@ -29,25 +26,24 @@ public final class ChunkData {
     private final java.util.concurrent.locks.ReentrantReadWriteLock sectionLock =
             new java.util.concurrent.locks.ReentrantReadWriteLock();
     private volatile int[] surfaceY;
-    /** Highest landscape block connected to the world floor (floating islands excluded). */
-    private volatile int[] groundSurfaceY = new int[256];
-    /** Lowest landscape block of a detached top mass, or {@link #NO_FLOATING}. */
-    private volatile int[] islandBottomY = new int[256];
+    /**
+     * Open exterior gaps under elevated landscape masses, stored as up to
+     * {@link #MAX_OPEN_GAPS} (bottom, top) exclusive y-intervals per column.
+     * A cell is preserved when bottom < y < top.
+     */
+    private volatile int[] openGapBottom = new int[256 * MAX_OPEN_GAPS];
+    private volatile int[] openGapTop = new int[256 * MAX_OPEN_GAPS];
+    private volatile byte[] openGapCount = new byte[256];
     private volatile boolean hasFloatingIslands;
-    private static final int NO_FLOATING = Integer.MIN_VALUE;
-    /** Minimum solid thickness for a detached mass to count as island terrain. */
-    private static final int MIN_FLOATING_DEPTH = 2;
-    private static final int[] DX = {1, -1, 0, 0, 0, 0};
-    private static final int[] DY = {0, 0, 1, -1, 0, 0};
-    private static final int[] DZ = {0, 0, 0, 0, 1, -1};
+    private static final int MAX_OPEN_GAPS = 4;
+    /** Minimum solid thickness above a gap for the mass to count as terrain, not a thin platform. */
+    private static final int MIN_FLOATING_DEPTH = 3;
+    private static final int MIN_GAP_HEIGHT = 6;
+    private static final int MAX_GAP_RAY = 80;
     /** World that owns this column; attached by WorldData.putChunk before masking. */
     private volatile WorldData worldData;
-    /** Local landscape bitset, retained only for chunks with unvisited top masses. */
-    private long[] localLandscapeBits;
-    /** Local landscape bitset cells reached from the world floor inside this chunk. */
-    private long[] localGroundedBits;
     private volatile boolean hasFloatingCandidates;
-    /** A landscape block changed and the local floating bitsets need a rebuild. */
+    /** A block edit invalidated the open-gap classification. */
     private volatile boolean localFloatingDirty;
     private final boolean[] openWater = new boolean[256];
     private volatile boolean hasOpenWater;
@@ -66,7 +62,8 @@ public final class ChunkData {
         this.defaultFillStateId = defaultFillStateId;
         this.sectionData = new AtomicReferenceArray<>(sectionCount);
         this.surfaceY = computeSurface(sections, minSectionY, classifier, openWater);
-        computeLocalFloatingLayers(sections, minSectionY, classifier, this.surfaceY);
+        this.hasFloatingCandidates = hasFloatingCandidate(sections, minSectionY, classifier,
+                this.surfaceY, minSectionY * 16);
         this.hasOpenWater = anyOpenWater(openWater);
         recomputeSurfaceBounds();
         this.version = 1;
@@ -185,9 +182,20 @@ public final class ChunkData {
         if (!hasFloatingIslands) {
             return false;
         }
-        int col = (localZ & 15) << 4 | (localX & 15);
-        int bottom = islandBottomY[col];
-        return bottom != NO_FLOATING && worldY > groundSurfaceY[col] && worldY < bottom;
+        int col = ((localZ & 15) << 4) | (localX & 15);
+        int count = openGapCount[col] & 0xFF;
+        if (count == 0) {
+            return false;
+        }
+        int[] bottoms = openGapBottom;
+        int[] tops = openGapTop;
+        int base = col * MAX_OPEN_GAPS;
+        for (int i = 0; i < count && i < MAX_OPEN_GAPS; i++) {
+            if (worldY > bottoms[base + i] && worldY < tops[base + i]) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public int sectionIndexForY(int worldY) {
@@ -422,12 +430,9 @@ public final class ChunkData {
      * and other tree parts are skipped so an ocean or a tree canopy does not
      * become the terrain surface and hide the ground below it.
      *
-     * <p>Naturally generated floating islands are detached from the ground
-     * mass. If the top landscape run has an air gap underneath, the chunk is
-     * checked with a 3D flood fill from the world floor: only terrain connected
-     * to the bottom counts as the hiding surface, so the open air below a
-     * floating island is never filled with stone. Chunks without such a
-     * candidate keep the cheap top-down scan.</p>
+     * <p>Open gaps below elevated landscape masses are classified separately
+     * by {@link #recomputeFloatingLayers(WorldData)}; this pass only finds the
+     * highest landscape block of every column.</p>
      */
     private static int[] computeSurface(BaseChunk[] sections, int minSectionY, BlockClassifier classifier,
                                         boolean[] openWater) {
@@ -466,15 +471,14 @@ public final class ChunkData {
     }
 
     /**
-     * Cheap pre-check: a column whose top landscape run ends above an air gap
-     * of at least twelve blocks might be a floating island. Caves trigger the
-     * flood fill too, which then correctly keeps the cave roof because it is
-     * laterally connected to the ground mass.
+     * Cheap pre-check: a column whose landscape has an air/water gap under a
+     * raised run might contain a floating island, overhang or cave. The full
+     * scan then decides which gaps are open to the exterior.
      */
     private static boolean hasFloatingCandidate(BaseChunk[] sections, int minSectionY,
                                                 BlockClassifier classifier, int[] surface, int minY) {
-        final int scanDepth = 64;
-        final int gapProbe = 16;
+        final int scanDepth = 128;
+        final int gapProbe = 8;
         for (int col = 0; col < 256; col++) {
             int x = col & 15;
             int z = col >>> 4;
@@ -508,416 +512,194 @@ public final class ChunkData {
     }
 
     /**
-     * Local pass: flood landscape blocks connected to the world floor inside
-     * this chunk. Only chunks with an unvisited landscape mass keep the
-     * landscape/grounded bitsets for the cross-chunk classification.
-     */
-    private void computeLocalFloatingLayers(BaseChunk[] sections, int minSectionY,
-                                            BlockClassifier classifier, int[] surface) {
-        int minY = minSectionY * 16;
-        int[] ground = new int[256];
-        Arrays.fill(ground, minY - 1);
-        Arrays.fill(islandBottomY, NO_FLOATING);
-        hasFloatingIslands = false;
-        hasFloatingCandidates = false;
-        localLandscapeBits = null;
-        localGroundedBits = null;
-        if (sections.length == 0 || !hasFloatingCandidate(sections, minSectionY, classifier, surface, minY)) {
-            groundSurfaceY = ground;
-            return;
-        }
-        int sectionCount = sections.length;
-        int words = sectionCount * 64;
-        GroundScratch scratch = GROUND_SCRATCH.get();
-        long[] land = scratch.landscape(words);
-        long[] visited = scratch.visited(words);
-        int[] queue = scratch.queue(sectionCount * 4096);
-        for (int si = 0; si < sectionCount; si++) {
-            BaseChunk section = sections[si];
-            if (section == null || section.isEmpty()) {
-                continue;
-            }
-            int baseWord = si << 6;
-            for (int idx = 0; idx < 4096; idx++) {
-                int x = idx & 15;
-                int z = (idx >>> 4) & 15;
-                int y = (idx >>> 8) & 15;
-                if ((classifier.flags(section.getBlockId(x, y, z)) & BlockFlags.LANDSCAPE) != 0) {
-                    land[baseWord + (idx >>> 6)] |= 1L << (idx & 63);
-                }
-            }
-        }
-        int tail = 0;
-        for (int idx = 0; idx < 4096; idx++) {
-            tail = enqueueGroundCell(0, idx, land, visited, queue, tail);
-        }
-        int head = 0;
-        while (head < tail) {
-            int cell = queue[head++];
-            int si = cell >>> 12;
-            int idx = cell & 4095;
-            int lx = idx & 15;
-            int lz = (idx >>> 4) & 15;
-            int ly = (idx >>> 8) & 15;
-            int y = (minSectionY + si) * 16 + ly;
-            int col = (lz << 4) | lx;
-            if (y > ground[col]) {
-                ground[col] = y;
-            }
-            if (lx > 0) {
-                tail = enqueueGroundCell(si, idx - 1, land, visited, queue, tail);
-            }
-            if (lx < 15) {
-                tail = enqueueGroundCell(si, idx + 1, land, visited, queue, tail);
-            }
-            if (lz > 0) {
-                tail = enqueueGroundCell(si, idx - 16, land, visited, queue, tail);
-            }
-            if (lz < 15) {
-                tail = enqueueGroundCell(si, idx + 16, land, visited, queue, tail);
-            }
-            if (ly > 0) {
-                tail = enqueueGroundCell(si, idx - 256, land, visited, queue, tail);
-            } else if (si > 0) {
-                tail = enqueueGroundCell(si - 1, idx + 3840, land, visited, queue, tail);
-            }
-            if (ly < 15) {
-                tail = enqueueGroundCell(si, idx + 256, land, visited, queue, tail);
-            } else if (si + 1 < sectionCount) {
-                tail = enqueueGroundCell(si + 1, idx - 3840, land, visited, queue, tail);
-            }
-        }
-        groundSurfaceY = ground;
-        boolean unvisited = false;
-        for (int i = 0; i < words; i++) {
-            if ((land[i] & ~visited[i]) != 0L) {
-                unvisited = true;
-                break;
-            }
-        }
-        if (unvisited) {
-            localLandscapeBits = Arrays.copyOf(land, words);
-            localGroundedBits = Arrays.copyOf(visited, words);
-            hasFloatingCandidates = true;
-        }
-    }
-
-    /** Rebuilds the local landscape/grounded bitsets after block edits. */
-    public synchronized void rebuildLocalFloatingLayers() {
-        if (!localFloatingDirty) {
-            return;
-        }
-        sectionLock.readLock().lock();
-        try {
-            computeLocalFloatingLayers(sections, minSectionY, classifier, surfaceY);
-        } finally {
-            sectionLock.readLock().unlock();
-        }
-        localFloatingDirty = false;
-        version++;
-    }
-
-    /**
-     * Cross-chunk classification of detached landscape masses.
+     * Recomputes open exterior gaps beneath elevated landscape masses.
      *
-     * <p>A mass is a floating island only when its 6-connected component of
-     * landscape blocks cannot reach any floor-grounded landscape cell in any
-     * cached neighbour chunk. A cave roof whose link to the ground lies across
-     * a chunk border is connected to grounded cells there and is not an
-     * island. A frontier reaching an unloaded neighbour chunk is treated as
-     * detached so islands at the loaded edge keep their gap; when that chunk
-     * arrives and grounds the mass, the column is reclassified and refreshed.</p>
+     * <p>Each column is scanned from its highest landscape block downward.
+     * Every non-landscape run below a landscape run at least
+     * {@link #MIN_FLOATING_DEPTH} blocks thick is tested horizontally at the
+     * top of the gap: if at least two cardinal rays pass through non-landscape
+     * cells to a column whose terrain surface is below the ray, the gap is
+     * open to the exterior (a floating island / overhang over normal ground or
+     * water) and stays real. Cave gaps are enclosed by solid terrain, internal
+     * island cavities are enclosed by the island, and thin plank/slab
+     * platforms are rejected by the thickness check, so all of those remain
+     * hidden. This no longer depends on whether the mass happens to touch
+     * terrain in a neighbouring chunk.</p>
      *
-     * @return true when the visible floating-gap arrays changed
+     * @return true when the preserved gap intervals changed
      */
     public synchronized boolean recomputeFloatingLayers(WorldData world) {
         this.worldData = world;
-        if (localFloatingDirty) {
-            rebuildLocalFloatingLayers();
-        }
-        if (!hasFloatingCandidates || localLandscapeBits == null || localGroundedBits == null) {
-            boolean changed = hasFloatingIslands;
-            if (changed) {
-                islandBottomY = new int[256];
-                Arrays.fill(islandBottomY, NO_FLOATING);
-                hasFloatingIslands = false;
-                version++;
-            }
-            return changed;
-        }
-        if (world == null) {
+        boolean dirty = localFloatingDirty;
+        localFloatingDirty = false;
+        if (!dirty && !hasFloatingCandidates) {
             return false;
         }
-        int[] nextBottom = new int[256];
-        Arrays.fill(nextBottom, NO_FLOATING);
-        int[] localDepth = new int[256];
-        int[] localBottom = new int[256];
-        LongHashSet processedLocal = new LongHashSet(256);
-        LongHashSet visited = new LongHashSet(4096);
-        LongArrayDeque queue = new LongArrayDeque(4096);
-        LongArrayDeque localCells = new LongArrayDeque(512);
-        int minHeight = world.minHeight();
-        int maxHeight = world.maxHeight();
-        long[] land = localLandscapeBits;
-        long[] grounded = localGroundedBits;
-        int sectionCount = this.sectionCount;
-        for (int si = 0; si < sectionCount; si++) {
-            int baseWord = si << 6;
-            for (int wi = 0; wi < 64; wi++) {
-                long bits = land[baseWord + wi] & ~grounded[baseWord + wi];
-                while (bits != 0L) {
-                    int bit = Long.numberOfTrailingZeros(bits);
-                    bits &= bits - 1;
-                    int idx = (wi << 6) | bit;
-                    int lx = idx & 15;
-                    int lz = (idx >>> 4) & 15;
-                    int ly = (idx >>> 8) & 15;
-                    int wy = (minSectionY + si) * 16 + ly;
-                    int wx = (chunkX << 4) + lx;
-                    int wz = (chunkZ << 4) + lz;
-                    long startKey = worldKey(wx, wy, wz);
-                    if (processedLocal.contains(startKey)) {
-                        continue;
+        int minY = minSectionY * 16;
+        sectionLock.readLock().lock();
+        try {
+            boolean candidate = hasFloatingCandidate(sections, minSectionY, classifier, surfaceY, minY);
+            hasFloatingCandidates = candidate;
+            if (!candidate || world == null) {
+                boolean changed = hasFloatingIslands;
+                if (changed) {
+                    openGapBottom = new int[256 * MAX_OPEN_GAPS];
+                    openGapTop = new int[256 * MAX_OPEN_GAPS];
+                    openGapCount = new byte[256];
+                    hasFloatingIslands = false;
+                    version++;
+                }
+                return changed;
+            }
+            int[] bottoms = new int[256 * MAX_OPEN_GAPS];
+            int[] tops = new int[256 * MAX_OPEN_GAPS];
+            byte[] counts = new byte[256];
+            for (int col = 0; col < 256; col++) {
+                int x = col & 15;
+                int z = col >>> 4;
+                int y = surfaceY[col];
+                if (y < minY) {
+                    continue;
+                }
+                int found = 0;
+                while (y >= minY) {
+                    while (y >= minY && !isLandscapeRaw(x, y, z)) {
+                        y--;
                     }
-                    visited.clear();
-                    queue.clear();
-                    localCells.clear();
-                    visited.add(startKey);
-                    queue.addLast(startKey);
-                    localCells.addLast(startKey);
-                    boolean isGrounded = false;
-                    int limit = 262_144;
-                    while (!queue.isEmpty() && !isGrounded) {
-                        long cell = queue.pollFirst();
-                        int cx = unpackX(cell);
-                        int cy = unpackY(cell);
-                        int cz = unpackZ(cell);
-                        for (int dir = 0; dir < 6 && !isGrounded; dir++) {
-                            int nx = cx + DX[dir];
-                            int ny = cy + DY[dir];
-                            int nz = cz + DZ[dir];
-                            if (ny < minHeight || ny >= maxHeight) {
-                                continue;
-                            }
-                            int ncx = nx >> 4;
-                            int ncz = nz >> 4;
-                            if (ncx == chunkX && ncz == chunkZ) {
-                                int nsi = (ny >> 4) - minSectionY;
-                                if (nsi < 0 || nsi >= sectionCount) {
-                                    continue;
-                                }
-                                int nidx = ((ny & 15) << 8) | ((nz & 15) << 4) | (nx & 15);
-                                int word = (nsi << 6) + (nidx >>> 6);
-                                long cellBit = 1L << (nidx & 63);
-                                if ((land[word] & cellBit) == 0L) {
-                                    continue;
-                                }
-                                if ((grounded[word] & cellBit) != 0L) {
-                                    isGrounded = true;
-                                    break;
-                                }
-                                long nk = worldKey(nx, ny, nz);
-                                if (visited.add(nk)) {
-                                    queue.addLast(nk);
-                                    localCells.addLast(nk);
-                                    if (visited.size() > limit) {
-                                        queue.clear();
-                                        break;
-                                    }
-                                }
-                            } else {
-                                ChunkData neighbour = world.chunk(ncx, ncz);
-                                if (neighbour == null) {
-                                    continue;
-                                }
-                                if (!neighbour.isLocalLandscapeCell(nx & 15, ny, nz & 15)) {
-                                    continue;
-                                }
-                                if (neighbour.isLocallyGroundedCell(nx & 15, ny, nz & 15)) {
-                                    isGrounded = true;
-                                    break;
-                                }
-                                long nk = worldKey(nx, ny, nz);
-                                if (visited.add(nk)) {
-                                    queue.addLast(nk);
-                                    if (visited.size() > limit) {
-                                        queue.clear();
-                                        break;
-                                    }
-                                }
-                            }
-                        }
+                    if (y < minY) {
+                        break;
                     }
-                    if (isGrounded) {
-                        while (!localCells.isEmpty()) {
-                            processedLocal.add(localCells.pollFirst());
-                        }
-                        continue;
+                    int runTop = y;
+                    while (y >= minY && isLandscapeRaw(x, y, z)) {
+                        y--;
                     }
-                    // A frontier that reaches an unloaded chunk is treated as
-                    // detached (keep the island gap) instead of filling an
-                    // island that sits at the loaded edge. If that neighbour
-                    // later arrives and grounds the mass, reclassifyFloatingAround
-                    // changes the result and refreshes the column.
-                    int[] depth = localDepth;
-                    int[] bottom = localBottom;
-                    Arrays.fill(depth, 0);
-                    Arrays.fill(bottom, Integer.MAX_VALUE);
-                    while (!localCells.isEmpty()) {
-                        long cell = localCells.pollFirst();
-                        processedLocal.add(cell);
-                        int cy = unpackY(cell);
-                        int cx = unpackX(cell);
-                        int cz = unpackZ(cell);
-                        int col = ((cz & 15) << 4) | (cx & 15);
-                        depth[col]++;
-                        if (cy < bottom[col]) {
-                            bottom[col] = cy;
-                        }
+                    int runBottom = y + 1;
+                    int thickness = runTop - runBottom + 1;
+                    if (y < minY) {
+                        break;
                     }
-                    for (int col = 0; col < 256; col++) {
-                        // A one/two-block-thick plank or slab platform inside a
-                        // flooded mineshaft is a structure, not a floating
-                        // island. Preserving the water gap below it exposed the
-                        // hidden water mine; natural islands are thick masses.
-                        if (depth[col] >= MIN_FLOATING_DEPTH
-                                && (nextBottom[col] == NO_FLOATING || bottom[col] < nextBottom[col])) {
-                            nextBottom[col] = bottom[col];
-                        }
+                    int gapHigh = y;
+                    while (y >= minY && !isLandscapeRaw(x, y, z)) {
+                        y--;
+                    }
+                    int gapFloor = y;
+                    int gapHeight = gapHigh - gapFloor;
+                    if (gapHeight >= MIN_GAP_HEIGHT && thickness >= MIN_FLOATING_DEPTH
+                            && found < MAX_OPEN_GAPS && isOpenGap(world, x, z, gapHigh)) {
+                        int slot = col * MAX_OPEN_GAPS + found;
+                        bottoms[slot] = gapFloor;
+                        tops[slot] = runBottom;
+                        found++;
                     }
                 }
+                counts[col] = (byte) found;
             }
-        }
-        boolean newHas = false;
-        for (int col = 0; col < 256; col++) {
-            if (nextBottom[col] != NO_FLOATING) {
-                newHas = true;
-                break;
-            }
-        }
-        boolean changed = newHas != hasFloatingIslands;
-        if (!changed && newHas) {
-            int[] old = islandBottomY;
+            boolean newHas = false;
             for (int col = 0; col < 256; col++) {
-                if (old[col] != nextBottom[col]) {
-                    changed = true;
+                if (counts[col] != 0) {
+                    newHas = true;
                     break;
                 }
             }
-        }
-        if (changed) {
-            islandBottomY = nextBottom;
-            hasFloatingIslands = newHas;
-            version++;
-        }
-        return changed;
-    }
-
-    private boolean isLocalLandscapeCell(int lx, int worldY, int lz) {
-        if (localLandscapeBits != null && localGroundedBits != null) {
-            int si = (worldY >> 4) - minSectionY;
-            if (si < 0 || si >= sectionCount) {
-                return false;
+            boolean changed = newHas != hasFloatingIslands;
+            if (!changed) {
+                int[] oldBottoms = openGapBottom;
+                int[] oldTops = openGapTop;
+                byte[] oldCounts = openGapCount;
+                for (int i = 0; i < oldBottoms.length; i++) {
+                    if (oldBottoms[i] != bottoms[i] || oldTops[i] != tops[i]) {
+                        changed = true;
+                        break;
+                    }
+                }
+                if (!changed) {
+                    for (int i = 0; i < oldCounts.length; i++) {
+                        if (oldCounts[i] != counts[i]) {
+                            changed = true;
+                            break;
+                        }
+                    }
+                }
             }
-            int idx = ((worldY & 15) << 8) | ((lz & 15) << 4) | (lx & 15);
-            int word = (si << 6) + (idx >>> 6);
-            return (localLandscapeBits[word] & (1L << (idx & 63))) != 0L;
-        }
-        int si = (worldY >> 4) - minSectionY;
-        if (si < 0 || si >= sectionCount) {
-            return false;
-        }
-        sectionLock.readLock().lock();
-        try {
-            BaseChunk section = sections[si];
-            if (section == null || section.isEmpty()) {
-                return false;
+            if (changed) {
+                openGapBottom = bottoms;
+                openGapTop = tops;
+                openGapCount = counts;
+                hasFloatingIslands = newHas;
+                version++;
             }
-            return (classifier.flags(section.getBlockId(lx & 15, worldY & 15, lz & 15))
-                    & BlockFlags.LANDSCAPE) != 0;
+            return changed;
         } finally {
             sectionLock.readLock().unlock();
         }
     }
 
-    private boolean isLocallyGroundedCell(int lx, int worldY, int lz) {
-        if (localGroundedBits == null) {
-            return true;
+    /** True when at least two cardinal horizontal rays from the gap top reach open exterior air/water. */
+    private boolean isOpenGap(WorldData world, int localX, int localZ, int gapY) {
+        int open = 0;
+        int startX = (chunkX << 4) + localX;
+        int startZ = (chunkZ << 4) + localZ;
+        if (rayReachesExterior(world, startX, startZ, gapY, 1, 0)) {
+            open++;
         }
+        if (open < 2 && rayReachesExterior(world, startX, startZ, gapY, -1, 0)) {
+            open++;
+        }
+        if (open < 2 && rayReachesExterior(world, startX, startZ, gapY, 0, 1)) {
+            open++;
+        }
+        if (open < 2 && rayReachesExterior(world, startX, startZ, gapY, 0, -1)) {
+            open++;
+        }
+        return open >= 2;
+    }
+
+    private boolean rayReachesExterior(WorldData world, int startX, int startZ, int y, int dx, int dz) {
+        int wx = startX;
+        int wz = startZ;
+        for (int step = 0; step < MAX_GAP_RAY; step++) {
+            wx += dx;
+            wz += dz;
+            int cx = wx >> 4;
+            int cz = wz >> 4;
+            ChunkData chunk = (cx == chunkX && cz == chunkZ) ? this : world.chunk(cx, cz);
+            if (chunk == null) {
+                // Unloaded chunks at the view edge are skipped, not treated as
+                // walls: an island there must not be filled just because the
+                // loaded view ends a few blocks away.
+                continue;
+            }
+            int lx = wx & 15;
+            int lz = wz & 15;
+            if (chunk.surfaceY(lx, lz) < y) {
+                return true;
+            }
+            if (chunk == this ? isLandscapeRaw(lx, y, lz) : chunk.isLocalLandscapeCell(lx, y, lz)) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private boolean isLocalLandscapeCell(int lx, int worldY, int lz) {
+        sectionLock.readLock().lock();
+        try {
+            return isLandscapeRaw(lx, worldY, lz);
+        } finally {
+            sectionLock.readLock().unlock();
+        }
+    }
+
+    private boolean isLandscapeRaw(int lx, int worldY, int lz) {
         int si = (worldY >> 4) - minSectionY;
         if (si < 0 || si >= sectionCount) {
             return false;
         }
-        int idx = ((worldY & 15) << 8) | ((lz & 15) << 4) | (lx & 15);
-        int word = (si << 6) + (idx >>> 6);
-        return (localGroundedBits[word] & (1L << (idx & 63))) != 0L;
-    }
-
-    private static long worldKey(int x, int y, int z) {
-        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y + 2048) & 0xFFF);
-    }
-
-    private static int unpackX(long key) {
-        int x = (int) (key >> 38);
-        if ((x & 0x2000000) != 0) {
-            x |= ~0x3FFFFFF;
+        BaseChunk section = sections[si];
+        if (section == null || section.isEmpty()) {
+            return false;
         }
-        return x;
-    }
-
-    private static int unpackY(long key) {
-        return (int) (key & 0xFFF) - 2048;
-    }
-
-    private static int unpackZ(long key) {
-        int z = (int) ((key << 26) >> 38);
-        if ((z & 0x2000000) != 0) {
-            z |= ~0x3FFFFFF;
-        }
-        return z;
-    }
-
-    private static int enqueueGroundCell(int si, int idx, long[] land, long[] visited, int[] queue, int tail) {
-        int word = (si << 6) + (idx >>> 6);
-        long bit = 1L << (idx & 63);
-        if ((land[word] & bit) == 0 || (visited[word] & bit) != 0) {
-            return tail;
-        }
-        visited[word] |= bit;
-        queue[tail] = (si << 12) | idx;
-        return tail + 1;
-    }
-
-    private static final ThreadLocal<GroundScratch> GROUND_SCRATCH = ThreadLocal.withInitial(GroundScratch::new);
-
-    private static final class GroundScratch {
-        private long[] landscape = new long[0];
-        private long[] visited = new long[0];
-        private int[] queue = new int[0];
-
-        long[] landscape(int words) {
-            if (landscape.length < words) {
-                landscape = new long[words];
-            } else {
-                Arrays.fill(landscape, 0, words, 0L);
-            }
-            return landscape;
-        }
-
-        long[] visited(int words) {
-            if (visited.length < words) {
-                visited = new long[words];
-            } else {
-                Arrays.fill(visited, 0, words, 0L);
-            }
-            return visited;
-        }
-
-        int[] queue(int capacity) {
-            if (queue.length < capacity) {
-                queue = new int[capacity];
-            }
-            return queue;
-        }
+        return (classifier.flags(section.getBlockId(lx & 15, worldY & 15, lz & 15))
+                & BlockFlags.LANDSCAPE) != 0;
     }
 }
