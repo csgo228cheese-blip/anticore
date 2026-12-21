@@ -16,6 +16,7 @@ public record PluginConfig(
         int maxCachedSections,
         LookAhead lookAhead,
         Resend resend,
+        EntityInfo entityInfo,
         Map<String, Boolean> worlds,
         boolean debug
 ) {
@@ -23,6 +24,9 @@ public record PluginConfig(
     }
 
     public record Resend(int maxChunksPerTick, int minChangedBlocks, int maxChunksPerUpdate) {
+    }
+
+    public record EntityInfo(boolean spoofVisible) {
     }
 
     public boolean worldEnabled(String worldName) {

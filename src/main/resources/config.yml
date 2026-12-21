@@ -87,6 +87,15 @@ resend:
   # Maximum number of changed chunks queued from one visibility update.
   max-chunks-per-update: 512
 
+# Player-information hiding and decoys used by AntiESP.
+entity-info:
+  # Even when a player is fully visible, replace equipment stack counts,
+  # enchantments, health/absorption and the spoofable attributes (max health,
+  # armor, toughness, attack damage) with deterministic decoys. The item type
+  # stays real and enchantment glint is preserved, so vanilla rendering does not
+  # change while NameTags-style cheats read garbage values.
+  spoof-visible: true
+
 # Worlds where AntiCore computes visibility. Consumers still apply their own
 # per-world switches on top of this.
 worlds:

@@ -1,6 +1,7 @@
 package dev.serverdev.vision.anticore.api;
 
 import dev.serverdev.vision.anticore.AntiCorePlugin;
+import dev.serverdev.vision.anticore.entity.EntityInfoService;
 import dev.serverdev.vision.anticore.mask.LayerRegistry;
 import dev.serverdev.vision.anticore.vision.VisibilityService;
 import dev.serverdev.vision.anticore.world.WorldCache;
@@ -118,6 +119,11 @@ public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
     @Override
     public void unregisterLayers(Plugin owner) {
         layers.unregister(owner);
+    }
+
+    @Override
+    public EntityInfoService entityInfo() {
+        return plugin.entityInfo();
     }
 
     // ------------------------------------------------------------------ VisionService

@@ -54,6 +54,13 @@ terrain cache, line-of-sight visibility or resend scheduler.
   handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
   only sent after the chunk's initial column has been written, so a late initial packet cannot
   overwrite a fresher masked column.
+* **Player-information hiding and decoys** - `EntityInfoService` owns the packet rewriting used by
+  AntiESP. In `STRIPPED` mode equipment is cleared, effects removed, and metadata/attributes/status/
+  damage/hurt packets are neutralised. Even for a fully visible player (`SPOOF`), equipment stack
+  counts and enchantments, health/absorption metadata, and max-health/armor/toughness/attack-damage
+  attributes are replaced with deterministic decoys (for example 64 chestplates with Sharpness 1)
+  while the real item type and enchantment glint state are preserved. Synthetic packets are sent
+  through PacketEvents so AntiCheat's outgoing replication sees the same client state.
 
 ## Requirements
 
@@ -69,7 +76,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.5.0.jar`.
+The plugin is written to `target/AntiCore-1.5.1.jar`.
 
 ```bash
 mvn test
@@ -78,12 +85,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.5.0.jar` in `plugins/`.
+2. Put `AntiCore-1.5.1.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.5.0`).
+`com.github.csgo228cheese-blip:anticore:1.5.1`).
 
 ## Configuration
 
@@ -109,6 +116,7 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `resend.max-chunks-per-tick` | `4` | Global resend budget |
 | `resend.min-changed-blocks` | `1` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
 | `resend.max-chunks-per-update` | `256` | Maximum chunks queued from one update |
+| `entity-info.spoof-visible` | `true` | Replace visible players' equipment counts/enchantments, health/absorption and spoofable attributes with deterministic decoys |
 
 Legacy keys `visibility.near-radius`, `visibility.dilation-radius`, `visibility.backfill-depth` and
 `visibility.look-ahead.ray-count` are still parsed for old configs but do not change the line-of-sight
@@ -138,7 +146,12 @@ boolean isHidden(Player player, int x, int y, int z, int surfaceLayers);
 void markDirty(Player player);
 void registerLayer(Plugin owner, ChunkMaskLayer layer);
 void unregisterLayers(Plugin owner);
+EntityInfoService entityInfo();
 ```
+
+`EntityInfoService` exposes `filter(PacketSendEvent, EntityInfoMode, observerId, entityId)` for the
+packet thread and `sendObserved`, `sendEmptyEquipment`, `sendRemoveEffects` plus the metadata/equipment
+rewrite helpers for the server thread. `EntityInfoMode` is `PASS`, `SPOOF`, `STRIPPED` or `HIDDEN`.
 
 A mask layer receives the real column, its cached `ChunkData` and the player's current visibility
 snapshot, and returns a possibly replaced column/light:

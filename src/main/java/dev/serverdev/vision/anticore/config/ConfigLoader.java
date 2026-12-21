@@ -61,6 +61,10 @@ public final class ConfigLoader {
                 clamp(yaml.getInt("resend.max-chunks-per-update", 512), 1, 8192, logger, "resend.max-chunks-per-update")
         );
 
+        PluginConfig.EntityInfo entityInfo = new PluginConfig.EntityInfo(
+                yaml.getBoolean("entity-info.spoof-visible", true)
+        );
+
         Map<String, Boolean> worlds = new HashMap<>();
         ConfigurationSection worldSection = yaml.getConfigurationSection("worlds");
         if (worldSection != null) {
@@ -81,6 +85,7 @@ public final class ConfigLoader {
                 clamp(yaml.getInt("visibility.max-cached-sections", 2048), 64, 65536, logger, "visibility.max-cached-sections"),
                 lookAhead,
                 resend,
+                entityInfo,
                 Map.copyOf(worlds),
                 yaml.getBoolean("debug", false)
         );

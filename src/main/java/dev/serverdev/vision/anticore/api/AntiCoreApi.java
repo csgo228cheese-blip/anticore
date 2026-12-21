@@ -1,5 +1,6 @@
 package dev.serverdev.vision.anticore.api;
 
+import dev.serverdev.vision.anticore.entity.EntityInfoService;
 import dev.serverdev.vision.core.visibility.PlayerVisibility;
 import dev.serverdev.vision.core.world.ChunkData;
 import dev.serverdev.vision.core.world.WorldData;
@@ -45,4 +46,7 @@ public interface AntiCoreApi {
 
     /** Unregisters all layers owned by the plugin. */
     void unregisterLayers(Plugin owner);
+
+    /** Player-information hiding and decoy service. */
+    EntityInfoService entityInfo();
 }

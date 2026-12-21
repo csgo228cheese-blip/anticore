@@ -11,6 +11,7 @@ import dev.serverdev.vision.anticore.command.AntiCoreCommand;
 import dev.serverdev.vision.anticore.config.ConfigLoader;
 import dev.serverdev.vision.anticore.config.Messages;
 import dev.serverdev.vision.anticore.config.PluginConfig;
+import dev.serverdev.vision.anticore.entity.EntityInfoService;
 import dev.serverdev.vision.anticore.listener.SessionListener;
 import dev.serverdev.vision.anticore.mask.LayerRegistry;
 import dev.serverdev.vision.anticore.packet.BlockPacketListener;
@@ -39,6 +40,7 @@ public final class AntiCorePlugin extends JavaPlugin {
     private WorldCache worlds;
     // Layers are owned by consumer plugins and must survive /anticore reload.
     private final LayerRegistry layers = new LayerRegistry();
+    private final EntityInfoService entityInfo = new EntityInfoService();
     private VisibilityService visibility;
     private AntiCoreApiImpl api;
     private ClientVersion clientVersion;
@@ -79,6 +81,7 @@ public final class AntiCorePlugin extends JavaPlugin {
         config = ConfigLoader.load(this, getLogger());
         messages = Messages.load(this);
         debug = config.debug();
+        entityInfo.configure(config.entityInfo().spoofVisible());
         clientVersion = PacketEvents.getAPI().getServerManager().getVersion().toClientVersion();
         worlds = new WorldCache(clientVersion);
         visibility = new VisibilityService(this, worlds, layers, config);
@@ -180,6 +183,10 @@ public final class AntiCorePlugin extends JavaPlugin {
 
     public LayerRegistry layers() {
         return layers;
+    }
+
+    public EntityInfoService entityInfo() {
+        return entityInfo;
     }
 
     public VisibilityService visibility() {
