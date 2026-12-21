@@ -556,6 +556,16 @@ public final class ChunkData {
                 continue;
             }
             int ground = groundSurfaceY[col];
+            // A floating island floats over void, not over a cave floor. A
+            // cave roof can be disconnected from the floor *inside this one
+            // chunk* while being laterally connected to grounded terrain in a
+            // neighbouring chunk; treating it as an island left the whole cave
+            // open in the hidden terrain (large client-side holes). Only
+            // preserve a gap when this column has no floor-connected landscape
+            // at all, which is the actual floating-island case.
+            if (ground != minY - 1) {
+                continue;
+            }
             int bottom = NO_FLOATING;
             for (int y = top; y > ground; y--) {
                 int si = (y >> 4) - minSectionY;

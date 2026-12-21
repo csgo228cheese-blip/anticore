@@ -61,7 +61,7 @@ public final class ChunkPacketListener implements PacketListener {
         long start = System.nanoTime();
         LightData light = wrapper.getLightData();
         WorldCache.CachedColumn cached = worlds.cacheColumn(world, column, light);
-        if (visibilityService.holdInitialChunk(player, column.getX(), column.getZ())) {
+        if (visibilityService.holdInitialChunk(player, column.getX(), column.getZ(), cached)) {
             // The join burst is buffered until a complete visibility pass
             // covers it; holding the packet keeps the real column cached.
             event.setCancelled(true);

@@ -56,7 +56,16 @@ public final class VisibilityService {
     private record PendingBase(Map<Long, long[]> masks, double eyeX, double eyeY, double eyeZ) {
     }
 
+    private static final java.util.concurrent.atomic.AtomicLong SESSION_SEQUENCE =
+            new java.util.concurrent.atomic.AtomicLong();
+
     private static final class RuntimeState {
+        /**
+         * Unique per join. A counter that restarted at zero for every runtime
+         * let queued sends from a fast previous session pass the generation
+         * check against the new session and steal the single resend worker.
+         */
+        long generation = SESSION_SEQUENCE.incrementAndGet();
         final VisibilityBuffer buffer = new VisibilityBuffer();
         volatile SpaceVisibility.State space = new SpaceVisibility.State();
         boolean spaceIncomplete;
@@ -82,7 +91,6 @@ public final class VisibilityService {
         /** Next publish must diff every mask (join, teleport, world change). */
         boolean fullDiff = true;
         boolean inFlight;
-        long generation;
         Map<Long, long[]> previous = Map.of();
         double previousEyeX;
         double previousEyeY;
@@ -93,7 +101,9 @@ public final class VisibilityService {
         long lastHeldNanos;
         boolean holdEnded;
         final Set<Long> heldChunks = new HashSet<>();
+        final Map<Long, WorldCache.CachedColumn> heldColumns = new HashMap<>();
         final List<Long> initialQueue = new ArrayList<>();
+        final Map<Long, WorldCache.CachedColumn> initialColumns = new HashMap<>();
     }
 
     private record Computed(UUID playerId, long generation, Map<Long, long[]> masks,
@@ -190,6 +200,7 @@ public final class VisibilityService {
     public void onJoin(Player player) {
         getOrCreate(player);
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
+        runtime.generation = SESSION_SEQUENCE.incrementAndGet();
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
         runtime.previous = Map.of();
@@ -203,7 +214,9 @@ public final class VisibilityService {
         runtime.lastHeldNanos = 0L;
         runtime.holdEnded = false;
         runtime.heldChunks.clear();
+        runtime.heldColumns.clear();
         runtime.initialQueue.clear();
+        runtime.initialColumns.clear();
     }
 
     public void onQuit(Player player) {
@@ -213,7 +226,9 @@ public final class VisibilityService {
             runtime.generation++;
             runtime.buffer.clear();
             runtime.heldChunks.clear();
+            runtime.heldColumns.clear();
             runtime.initialQueue.clear();
+            runtime.initialColumns.clear();
         }
     }
 
@@ -239,7 +254,9 @@ public final class VisibilityService {
         runtime.joining = false;
         runtime.holdEnded = false;
         runtime.heldChunks.clear();
+        runtime.heldColumns.clear();
         runtime.initialQueue.clear();
+        runtime.initialColumns.clear();
         runtime.dirty = true;
         runtime.fullDiff = true;
         runtime.lastComputeTick = Long.MIN_VALUE / 2;
@@ -261,7 +278,9 @@ public final class VisibilityService {
         runtime.joining = false;
         runtime.holdEnded = false;
         runtime.heldChunks.clear();
+        runtime.heldColumns.clear();
         runtime.initialQueue.clear();
+        runtime.initialColumns.clear();
         runtime.dirty = true;
         runtime.fullDiff = true;
         runtime.lastComputeTick = Long.MIN_VALUE / 2;
@@ -273,23 +292,29 @@ public final class VisibilityService {
      * complete visibility pass covers it, instead of being sent masked and
      * then replaced several times while the rest of the view arrives.
      */
-    public boolean holdInitialChunk(Player player, int chunkX, int chunkZ) {
+    public boolean holdInitialChunk(Player player, int chunkX, int chunkZ, WorldCache.CachedColumn cached) {
         RuntimeState runtime = runtimes.get(player.getUniqueId());
         if (runtime == null || !runtime.joining || !config.enabled()
                 || !config.worldEnabled(player.getWorld().getName())
                 || !layers.hasEnabledLayer(player.getWorld())) {
             return false;
         }
-        runtime.heldChunks.add(WorldData.chunkKey(chunkX, chunkZ));
+        long key = WorldData.chunkKey(chunkX, chunkZ);
+        runtime.heldChunks.add(key);
+        if (cached != null) {
+            runtime.heldColumns.put(key, cached);
+        }
         runtime.lastHeldNanos = System.nanoTime();
         runtime.space.chunkLoaded();
         runtime.dirty = true;
         return true;
     }
 
-    private static final long JOIN_QUIET_NANOS = 300_000_000L;
-    private static final long JOIN_MAX_NANOS = 8_000_000_000L;
-    private static final long JOIN_EMPTY_NANOS = 2_000_000_000L;
+    private static final long JOIN_QUIET_NANOS = 100_000_000L;
+    private static final long JOIN_MAX_NANOS = 500_000_000L;
+    private static final long JOIN_EMPTY_NANOS = 500_000_000L;
+    /** Initial columns are sent faster than incremental resends to avoid a login void. */
+    private static final int INITIAL_CHUNKS_PER_TICK = 128;
 
     private void updateHolds(long now) {
         for (RuntimeState runtime : runtimes.values()) {
@@ -585,7 +610,11 @@ public final class VisibilityService {
         totalComputeNanos.add(computed.nanos());
         if (runtime.joining) {
             runtime.pendingChanged.clear();
-            if (runtime.holdEnded && !computed.incomplete()) {
+            // A completed BFS pass is enough to mask the held columns even if
+            // more chunks arrived while it ran. Waiting for a completely quiet
+            // pass kept the client on the loading screen for the full join
+            // window whenever the server was still generating chunks.
+            if (runtime.holdEnded) {
                 startInitialRelease(runtime, player);
             }
             return;
@@ -614,8 +643,11 @@ public final class VisibilityService {
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
         runtime.initialQueue.clear();
+        runtime.initialColumns.clear();
         runtime.initialQueue.addAll(runtime.heldChunks);
+        runtime.initialColumns.putAll(runtime.heldColumns);
         runtime.heldChunks.clear();
+        runtime.heldColumns.clear();
         int pcx = player.getLocation().getBlockX() >> 4;
         int pcz = player.getLocation().getBlockZ() >> 4;
         runtime.initialQueue.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
@@ -730,17 +762,18 @@ public final class VisibilityService {
                 if (user == null) {
                     continue;
                 }
+                long generation = runtime.generation;
                 resendBudget--;
                 queuedResends.incrementAndGet();
-                resendWorker.execute(() -> sendIncremental(playerId, worldId, user, cached,
+                resendWorker.execute(() -> sendIncremental(playerId, generation, worldId, user, cached,
                         base, targetView, cx, cz));
             }
         }
     }
 
-    /** Sends held initial columns at a client-friendly rate, nearest first, already masked. */
+    /** Sends held initial columns as fast as the resend worker drains them, nearest first. */
     private void drainInitial() {
-        int initialBudget = Math.min(resendBudget, 8);
+        int initialBudget = INITIAL_CHUNKS_PER_TICK;
         for (Player player : Bukkit.getOnlinePlayers()) {
             if (initialBudget <= 0 || queuedResends.get() >= MAX_QUEUED_RESENDS) {
                 return;
@@ -764,13 +797,17 @@ public final class VisibilityService {
                 iterator.remove();
                 int cx = (int) (key >> 32);
                 int cz = (int) key;
-                WorldCache.CachedColumn cached = worlds.cachedColumn(world, cx, cz);
+                // Keep the column captured when the packet was held: a chunk
+                // unload before the first send must not drop it from the
+                // client permanently (the old code skipped it and never
+                // retried, leaving a hole in the loaded terrain).
+                WorldCache.CachedColumn held = runtime.initialColumns.remove(key);
+                final WorldCache.CachedColumn cached = held != null ? held : worlds.cachedColumn(world, cx, cz);
                 if (cached == null) {
                     resendSkippedMissingColumn.increment();
                     continue;
                 }
                 runtime.sentChunks.put(key, now);
-                resendBudget--;
                 initialBudget--;
                 queuedResends.incrementAndGet();
                 resendWorker.execute(() -> sendInitial(playerId, generation, worldId, user, cached, cx, cz));
@@ -818,11 +855,15 @@ public final class VisibilityService {
      * compared with ChunkData, keeps the client's chunk mesh intact and is
      * observed by AntiCheat's world reader through the normal send pipeline.
      */
-    private void sendIncremental(UUID playerId, UUID worldId,
+    private void sendIncremental(UUID playerId, long generation, UUID worldId,
                                  com.github.retrooper.packetevents.protocol.player.User user,
                                  WorldCache.CachedColumn cached, PendingBase base, PlayerVisibility target,
                                  int chunkX, int chunkZ) {
         try {
+            RuntimeState runtime = runtimes.get(playerId);
+            if (runtime == null || runtime.generation != generation) {
+                return;
+            }
             Player player = Bukkit.getPlayer(playerId);
             if (player == null || !player.isOnline()) {
                 return;

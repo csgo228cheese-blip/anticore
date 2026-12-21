@@ -76,7 +76,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.5.1.jar`.
+The plugin is written to `target/AntiCore-1.5.2.jar`.
 
 ```bash
 mvn test
@@ -85,12 +85,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.5.1.jar` in `plugins/`.
+2. Put `AntiCore-1.5.2.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.5.1`).
+`com.github.csgo228cheese-blip:anticore:1.5.2`).
 
 ## Configuration
 
