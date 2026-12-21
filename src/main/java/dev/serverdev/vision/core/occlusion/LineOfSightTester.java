@@ -9,7 +9,7 @@ public final class LineOfSightTester {
     }
 
     /**
-     * Tests sample points of the target bounding box from the eye.
+     * Tests sample points of the target bounding box from the eye with strict endpoint handling.
      *
      * <p>Sample order is chosen so that a fully visible target costs a single ray: centre at mid height,
      * then centre at head and feet, then tangent offsets (left/right silhouette of the hitbox as seen
@@ -24,6 +24,14 @@ public final class LineOfSightTester {
                                      double ex, double ey, double ez,
                                      double minX, double minY, double minZ,
                                      double maxX, double maxY, double maxZ) {
+        return anySampleClear(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ, true);
+    }
+
+    public static int anySampleClear(OcclusionSource source,
+                                     double ex, double ey, double ez,
+                                     double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ,
+                                     boolean includeEndCell) {
         double h = maxY - minY;
         double w = maxX - minX;
         double cx = (minX + maxX) * 0.5;
@@ -34,7 +42,7 @@ public final class LineOfSightTester {
         double midY = minY + h * 0.5;
         // Primary ray: mid height, centre.
         rays++;
-        if (RayCaster.isClear(source, ex, ey, ez, cx, midY, cz)) {
+        if (clear(source, ex, ey, ez, cx, midY, cz, includeEndCell)) {
             return rays;
         }
 
@@ -42,12 +50,12 @@ public final class LineOfSightTester {
         double lowY = minY + Math.min(0.15, h * 0.12);
 
         rays++;
-        if (RayCaster.isClear(source, ex, ey, ez, cx, topY, cz)) {
+        if (clear(source, ex, ey, ez, cx, topY, cz, includeEndCell)) {
             return rays;
         }
         if (h > 0.3) {
             rays++;
-            if (RayCaster.isClear(source, ex, ey, ez, cx, lowY, cz)) {
+            if (clear(source, ex, ey, ez, cx, lowY, cz, includeEndCell)) {
                 return rays;
             }
         }
@@ -67,37 +75,44 @@ public final class LineOfSightTester {
             double oz = pz * r;
 
             rays++;
-            if (RayCaster.isClear(source, ex, ey, ez, cx + ox, midY, cz + oz)) return rays;
+            if (clear(source, ex, ey, ez, cx + ox, midY, cz + oz, includeEndCell)) return rays;
             rays++;
-            if (RayCaster.isClear(source, ex, ey, ez, cx - ox, midY, cz - oz)) return rays;
+            if (clear(source, ex, ey, ez, cx - ox, midY, cz - oz, includeEndCell)) return rays;
             rays++;
-            if (RayCaster.isClear(source, ex, ey, ez, cx + ox, topY, cz + oz)) return rays;
+            if (clear(source, ex, ey, ez, cx + ox, topY, cz + oz, includeEndCell)) return rays;
             rays++;
-            if (RayCaster.isClear(source, ex, ey, ez, cx - ox, topY, cz - oz)) return rays;
+            if (clear(source, ex, ey, ez, cx - ox, topY, cz - oz, includeEndCell)) return rays;
             if (h > 0.3) {
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx + ox, lowY, cz + oz)) return rays;
+                if (clear(source, ex, ey, ez, cx + ox, lowY, cz + oz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx - ox, lowY, cz - oz)) return rays;
+                if (clear(source, ex, ey, ez, cx - ox, lowY, cz - oz, includeEndCell)) return rays;
             }
             if (h > 3.0) {
                 double q1 = minY + h * 0.25;
                 double q3 = minY + h * 0.75;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx, q1, cz)) return rays;
+                if (clear(source, ex, ey, ez, cx, q1, cz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx, q3, cz)) return rays;
+                if (clear(source, ex, ey, ez, cx, q3, cz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx + ox, q1, cz + oz)) return rays;
+                if (clear(source, ex, ey, ez, cx + ox, q1, cz + oz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx - ox, q1, cz - oz)) return rays;
+                if (clear(source, ex, ey, ez, cx - ox, q1, cz - oz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx + ox, q3, cz + oz)) return rays;
+                if (clear(source, ex, ey, ez, cx + ox, q3, cz + oz, includeEndCell)) return rays;
                 rays++;
-                if (RayCaster.isClear(source, ex, ey, ez, cx - ox, q3, cz - oz)) return rays;
+                if (clear(source, ex, ey, ez, cx - ox, q3, cz - oz, includeEndCell)) return rays;
             }
         }
         return -rays;
+    }
+
+    private static boolean clear(OcclusionSource source,
+                                 double ex, double ey, double ez,
+                                 double tx, double ty, double tz,
+                                 boolean includeEndCell) {
+        return RayCaster.isClear(source, ex, ey, ez, tx, ty, tz, includeEndCell);
     }
 
     /**
@@ -109,6 +124,15 @@ public final class LineOfSightTester {
                                      double eyeX, double eyeY, double eyeZ,
                                      double dirX, double dirY, double dirZ,
                                      double distance, double collisionOffset,
+                                     double[] out) {
+        return clipCamera(source, eyeX, eyeY, eyeZ, dirX, dirY, dirZ, distance, collisionOffset, true, out);
+    }
+
+    public static boolean clipCamera(OcclusionSource source,
+                                     double eyeX, double eyeY, double eyeZ,
+                                     double dirX, double dirY, double dirZ,
+                                     double distance, double collisionOffset,
+                                     boolean includeEndCell,
                                      double[] out) {
         double len = Math.sqrt(dirX * dirX + dirY * dirY + dirZ * dirZ);
         if (len < 1e-9 || distance <= 0.0) {
@@ -122,7 +146,7 @@ public final class LineOfSightTester {
         double targetY = eyeY + dy * distance;
         double targetZ = eyeZ + dz * distance;
 
-        double hitT = RayCaster.trace(source, eyeX, eyeY, eyeZ, targetX, targetY, targetZ);
+        double hitT = RayCaster.trace(source, eyeX, eyeY, eyeZ, targetX, targetY, targetZ, includeEndCell);
         double camDist;
         if (hitT < 0.0) {
             camDist = distance;
@@ -166,4 +190,3 @@ public final class LineOfSightTester {
         return false;
     }
 }
-

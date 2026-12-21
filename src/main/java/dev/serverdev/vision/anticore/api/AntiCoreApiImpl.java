@@ -126,6 +126,11 @@ public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
         return plugin.entityInfo();
     }
 
+    @Override
+    public boolean strictRaycast() {
+        return plugin.config().strictRaycast();
+    }
+
     // ------------------------------------------------------------------ VisionService
 
     @Override

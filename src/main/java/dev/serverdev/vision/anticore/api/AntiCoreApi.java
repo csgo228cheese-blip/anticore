@@ -49,4 +49,7 @@ public interface AntiCoreApi {
 
     /** Player-information hiding and decoy service. */
     EntityInfoService entityInfo();
+
+    /** True when line-of-sight rays test the target's own block cell (strict endpoint handling). */
+    boolean strictRaycast();
 }

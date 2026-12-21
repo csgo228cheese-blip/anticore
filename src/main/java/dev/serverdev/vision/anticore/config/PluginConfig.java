@@ -18,6 +18,7 @@ public record PluginConfig(
         Resend resend,
         EntityInfo entityInfo,
         SharedCache sharedCache,
+        boolean strictRaycast,
         Map<String, Boolean> worlds,
         boolean debug
 ) {

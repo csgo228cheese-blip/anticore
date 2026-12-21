@@ -10,10 +10,12 @@ package dev.serverdev.vision.core.occlusion;
  *   <li>The start cell is tested with its real shape: a camera or eye that shares a block cell with a
  *       partial occluder (third-person camera clipped in front of a wall post, a stair step, ...) is
  *       blocked by that occluder, and an eye inside a solid shape cannot see out.</li>
- *   <li>The end cell (the target sample point) is never tested: the target's own block cannot hide it.</li>
- *   <li>Every other cell the segment passes through is tested. At corner/edge crossings all touched cells
- *       are visited by the DDA (ties step one axis at a time), and each cell is tested with an exact
- *       slab test, so grazing a block corner counts as blocked (conservative).</li>
+ *   <li>Every cell the segment passes through is tested, including the end cell: a partial block in the
+ *       target's own cell can still lie between the eye and the target sample. Hits at the exact end
+ *       point (t = 1) are ignored so a target standing flush against a wall is not hidden by that wall.</li>
+ *   <li>At corner/edge crossings all touched cells are visited by the DDA (ties step one axis at a
+ *       time), and each cell is tested with an exact slab test, so grazing a block corner counts as
+ *       blocked (conservative).</li>
  * </ul>
  */
 public final class RayCaster {
@@ -27,6 +29,16 @@ public final class RayCaster {
      */
     public static double trace(OcclusionSource source, double x0, double y0, double z0,
                                double x1, double y1, double z1) {
+        return trace(source, x0, y0, z0, x1, y1, z1, true);
+    }
+
+    /**
+     * Traces the segment with explicit end-cell handling. {@code includeEndCell = false} restores the
+     * legacy behaviour (the target's own block cell is never tested); strict mode tests it and ignores
+     * only hits at the exact endpoint.
+     */
+    public static double trace(OcclusionSource source, double x0, double y0, double z0,
+                               double x1, double y1, double z1, boolean includeEndCell) {
         double dx = x1 - x0;
         double dy = y1 - y0;
         double dz = z1 - z0;
@@ -38,7 +50,7 @@ public final class RayCaster {
         int ey = fastFloor(y1);
         int ez = fastFloor(z1);
 
-        if (cx == ex && cy == ey && cz == ez) {
+        if (!includeEndCell && cx == ex && cy == ey && cz == ez) {
             return -1.0;
         }
 
@@ -91,14 +103,14 @@ public final class RayCaster {
             int idx = ((cy & 15) << 8) | ((cz & 15) << 4) | (cx & 15);
             if (section.isFull(idx)) {
                 double t = VoxelBox.FULL.clip(cx, cy, cz, x0, y0, z0, x1, y1, z1, 1.0);
-                if (t >= 0.0) return t;
+                if (isHit(t)) return t;
             } else {
                 VoxelBox[] boxes = section.partial(idx);
                 if (boxes != null) {
                     double best = -1.0;
                     for (int i = 0; i < boxes.length; i++) {
                         double t = boxes[i].clip(cx, cy, cz, x0, y0, z0, x1, y1, z1, 1.0);
-                        if (t >= 0.0 && (best < 0.0 || t < best)) best = t;
+                        if (isHit(t) && (best < 0.0 || t < best)) best = t;
                     }
                     if (best >= 0.0) return best;
                 }
@@ -125,7 +137,7 @@ public final class RayCaster {
             if (tEnter > 1.0 + 1e-9) {
                 return -1.0;
             }
-            if (cx == ex && cy == ey && cz == ez) {
+            if (!includeEndCell && cx == ex && cy == ey && cz == ez) {
                 return -1.0;
             }
 
@@ -143,7 +155,7 @@ public final class RayCaster {
             int idx = ((cy & 15) << 8) | ((cz & 15) << 4) | (cx & 15);
             if (section.isFull(idx)) {
                 double t = VoxelBox.FULL.clip(cx, cy, cz, x0, y0, z0, x1, y1, z1, 1.0);
-                if (t >= 0.0) {
+                if (isHit(t)) {
                     return t;
                 }
             } else {
@@ -152,7 +164,7 @@ public final class RayCaster {
                     double best = -1.0;
                     for (int i = 0; i < boxes.length; i++) {
                         double t = boxes[i].clip(cx, cy, cz, x0, y0, z0, x1, y1, z1, 1.0);
-                        if (t >= 0.0 && (best < 0.0 || t < best)) {
+                        if (isHit(t) && (best < 0.0 || t < best)) {
                             best = t;
                         }
                     }
@@ -165,9 +177,19 @@ public final class RayCaster {
         return -1.0;
     }
 
+    /** A hit strictly before the segment end; the exact endpoint is the target sample itself. */
+    private static boolean isHit(double t) {
+        return t >= 0.0 && t < 1.0 - 1e-9;
+    }
+
     public static boolean isClear(OcclusionSource source, double x0, double y0, double z0,
                                   double x1, double y1, double z1) {
-        return trace(source, x0, y0, z0, x1, y1, z1) < 0.0;
+        return trace(source, x0, y0, z0, x1, y1, z1, true) < 0.0;
+    }
+
+    public static boolean isClear(OcclusionSource source, double x0, double y0, double z0,
+                                  double x1, double y1, double z1, boolean includeEndCell) {
+        return trace(source, x0, y0, z0, x1, y1, z1, includeEndCell) < 0.0;
     }
 
     public static int fastFloor(double v) {

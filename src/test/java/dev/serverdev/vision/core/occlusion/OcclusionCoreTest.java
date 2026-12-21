@@ -59,6 +59,33 @@ class OcclusionCoreTest {
     }
 
     @Test
+    void sameCellOccluderBlocksRay() {
+        SectionMask full = new SectionMask(null, null, null).withBlock(SectionMask.index(0, 0, 0), true, null);
+        OcclusionSource source = (sx, sy, sz) -> (sx == 0 && sy == 0 && sz == 0) ? full : SectionMask.EMPTY;
+        assertTrue(RayCaster.trace(source, 0.1, 0.5, 0.5, 0.9, 0.5, 0.5) >= 0.0);
+        assertEquals(-1.0, RayCaster.trace(source, 0.1, 0.5, 0.5, 0.9, 0.5, 0.5, false));
+    }
+
+    @Test
+    void partialOccluderInEndCellBlocksRay() {
+        int idx = SectionMask.index(1, 0, 0);
+        SectionMask partial = new SectionMask(new long[64], new int[]{idx},
+                new VoxelBox[][]{{new VoxelBox(0.0, 0.0, 0.0, 0.3, 1.0, 1.0)}});
+        OcclusionSource source = (sx, sy, sz) -> (sx == 0 && sy == 0 && sz == 0) ? partial : SectionMask.EMPTY;
+        assertTrue(RayCaster.trace(source, 0.5, 0.5, 0.5, 1.5, 0.5, 0.5) >= 0.0);
+        assertEquals(-1.0, RayCaster.trace(source, 0.5, 0.5, 0.5, 1.5, 0.5, 0.5, false));
+    }
+
+    @Test
+    void hitAtExactEndpointIsIgnored() {
+        int idx = SectionMask.index(1, 0, 0);
+        SectionMask partial = new SectionMask(new long[64], new int[]{idx},
+                new VoxelBox[][]{{new VoxelBox(0.5, 0.0, 0.0, 1.0, 1.0, 1.0)}});
+        OcclusionSource source = (sx, sy, sz) -> (sx == 0 && sy == 0 && sz == 0) ? partial : SectionMask.EMPTY;
+        assertTrue(RayCaster.isClear(source, 0.5, 0.5, 0.5, 1.5, 0.5, 0.5));
+    }
+
+    @Test
     void lineOfSightTesterFindsPartialBoxGap() {
         SectionMask mask = new SectionMask(new long[64], new int[]{SectionMask.index(4, 0, 0)},
                 new VoxelBox[][]{{new VoxelBox(0.0, 0.0, 0.0, 1.0, 0.5, 1.0)}});

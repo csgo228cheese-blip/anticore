@@ -148,6 +148,7 @@ public final class ConfigLoader {
                 resend,
                 entityInfo,
                 sharedCache,
+                yaml.getBoolean("raycast.strict", true),
                 Map.copyOf(worlds),
                 yaml.getBoolean("debug", false)
         );

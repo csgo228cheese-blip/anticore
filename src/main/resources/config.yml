@@ -110,6 +110,15 @@ resend:
   # Maximum number of changed chunks queued from one visibility update.
   max-chunks-per-update: 512
 
+# Shared line-of-sight ray tracing.
+raycast:
+  # Strict endpoint handling: the target's own block cell is tested too, so a
+  # partial block between the eye and the target sample (door, trapdoor, slab,
+  # fence, ...) blocks the ray. Only a hit exactly at the sample endpoint is
+  # ignored (a target standing flush against a wall stays visible). Set false
+  # to restore the legacy target-cell exclusion for compatibility.
+  strict: true
+
 # Player-information hiding and decoys used by AntiESP.
 entity-info:
   # Even when a player is fully visible, replace equipment stack counts,
