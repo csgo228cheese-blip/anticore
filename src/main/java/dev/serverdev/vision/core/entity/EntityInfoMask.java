@@ -63,8 +63,9 @@ public final class EntityInfoMask {
         return (float) unit(observer, entityId, 2) * 10.0f;
     }
 
+    /** NameTags must always see a full stack; counts are deliberately constant. */
     public static int decoyCount(UUID observer, int entityId, int slot) {
-        return 2 + (int) (unit(observer, entityId, 16 + slot) * 63.0);
+        return 64;
     }
 
     public static double decoyMaxHealth(UUID observer, int entityId) {

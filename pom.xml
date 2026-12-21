@@ -6,7 +6,7 @@
 
     <groupId>com.github.csgo228cheese-blip</groupId>
     <artifactId>anticore</artifactId>
-    <version>1.7.3</version>
+    <version>1.7.4</version>
     <packaging>jar</packaging>
     <name>AntiCore</name>
     <description>Shared terrain, ray tracing and visibility core for the ServerDev vision stack</description>

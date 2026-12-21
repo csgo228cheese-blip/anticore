@@ -61,8 +61,7 @@ class EntityInfoMaskTest {
             float absorption = EntityInfoMask.decoyAbsorption(OBSERVER, entityId);
             assertTrue(absorption >= 0.0f && absorption <= 10.0f);
             for (int slot = 0; slot < 8; slot++) {
-                int count = EntityInfoMask.decoyCount(OBSERVER, entityId, slot);
-                assertTrue(count >= 2 && count <= 64);
+                assertEquals(64, EntityInfoMask.decoyCount(OBSERVER, entityId, slot));
             }
             double maxHealth = EntityInfoMask.decoyMaxHealth(OBSERVER, entityId);
             assertTrue(maxHealth >= 20.0 && maxHealth <= 100.0);

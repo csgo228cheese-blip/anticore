@@ -76,9 +76,11 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Player-information hiding and decoys** - `EntityInfoService` owns the packet rewriting used by
   AntiESP. In `STRIPPED` mode equipment is cleared, effects removed, and metadata/attributes/status/
   damage/hurt packets are neutralised. Even for a fully visible player (`SPOOF`), equipment stack
-  counts and enchantments, health/absorption metadata, and max-health/armor/toughness/attack-damage
-  attributes are replaced with deterministic decoys (for example 64 chestplates with Sharpness 1)
-  while the real item type and enchantment glint state are preserved. Synthetic packets are sent
+  counts are always 64, enchantments and health/absorption metadata are fake, item damage is shown
+  as 0 (full durability), and max-health/armor/toughness/attack-damage attributes are replaced with
+  deterministic decoys while the real item type and enchantment glint state are preserved. Durability
+  is rewritten only in the outgoing equipment packet: the server-side item still takes damage and
+  breaks, so the normal equipment-break event/sound is preserved. Synthetic packets are sent
   through PacketEvents so AntiCheat's outgoing replication sees the same client state.
 
 ## Requirements
@@ -95,7 +97,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.3.jar`.
+The plugin is written to `target/AntiCore-1.7.4.jar`.
 
 ```bash
 mvn test
@@ -104,12 +106,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.3.jar` in `plugins/`.
+2. Put `AntiCore-1.7.4.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.3`).
+`com.github.csgo228cheese-blip:anticore:1.7.4`).
 
 ## Configuration
 
@@ -249,5 +251,6 @@ Aliases: `/acore`.
 ## License
 
 MIT
+
 
 

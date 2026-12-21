@@ -170,6 +170,11 @@ public final class EntityInfoService {
             int slot = entry.getSlot().ordinal();
             ItemStack decoy = item.copy();
             decoy.setAmount(EntityInfoMask.decoyCount(observerId, entityId, slot));
+            // Durability is server-side state; only the outgoing view is reset. The real item still
+            // takes damage and breaks normally, so break events/sounds keep coming from the server.
+            if (decoy.hasComponent(com.github.retrooper.packetevents.protocol.component.ComponentTypes.DAMAGE)) {
+                decoy.setComponent(com.github.retrooper.packetevents.protocol.component.ComponentTypes.DAMAGE, 0);
+            }
             decoy.setEnchantments(decoyEnchantments(observerId, entityId, slot), version);
             boolean glint = item.isEnchanted(version)
                     || item.getComponent(com.github.retrooper.packetevents.protocol.component.ComponentTypes.ENCHANTMENT_GLINT_OVERRIDE)
