@@ -37,9 +37,14 @@ terrain cache, line-of-sight visibility or resend scheduler.
   not discard progress; already visible sections farther than 64 blocks are not re-walked. The pass
   runs to 512 blocks (covering the corners of a 16-chunk view distance) and keeps up to 8192 visible
   sections per player, so exposed cave walls and their ores remain visible out to the loaded edge.
-* **Landscape surface** — the surface of a column is its highest solid landscape block. Sky-exposed
+* **Landscape surface** - the surface of a column is its highest solid landscape block. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
   ground below them.
+* **Floating islands** - landscape masses detached from the floor inside one chunk are classified
+  across loaded chunk borders. A real island (including islands over normal ground) keeps the open
+  gap below it, while a cave roof that connects to grounded terrain in a neighbouring chunk is
+  still masked normally. Ambiguous results at unloaded borders are re-evaluated and the affected
+  columns refreshed when the neighbour arrives.
 * **Digging updates** — a real block edit forces a resend of the touched chunk(s), bypassing
   `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
   would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
@@ -90,7 +95,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.2.jar`.
+The plugin is written to `target/AntiCore-1.7.3.jar`.
 
 ```bash
 mvn test
@@ -99,12 +104,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.2.jar` in `plugins/`.
+2. Put `AntiCore-1.7.3.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.2`).
+`com.github.csgo228cheese-blip:anticore:1.7.3`).
 
 ## Configuration
 

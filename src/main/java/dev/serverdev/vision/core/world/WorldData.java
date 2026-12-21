@@ -3,6 +3,9 @@ package dev.serverdev.vision.core.world;
 import dev.serverdev.vision.core.block.BlockClassifier;
 import dev.serverdev.vision.core.block.BlockFlags;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -119,6 +122,7 @@ public final class WorldData implements VoxelWorld {
     }
 
     public ChunkData putChunk(ChunkData data) {
+        data.attachWorld(this);
         ChunkData previous = chunks.put(chunkKey(data.chunkX(), data.chunkZ()), data);
         chunksVersion++;
         visibilityVersion.incrementAndGet();
@@ -126,6 +130,7 @@ public final class WorldData implements VoxelWorld {
     }
 
     public ChunkData putChunkIfAbsent(ChunkData data) {
+        data.attachWorld(this);
         ChunkData previous = chunks.putIfAbsent(chunkKey(data.chunkX(), data.chunkZ()), data);
         if (previous == null) {
             chunksVersion++;
@@ -141,6 +146,30 @@ public final class WorldData implements VoxelWorld {
             visibilityVersion.incrementAndGet();
         }
         return previous;
+    }
+
+    /**
+     * Re-evaluates cross-chunk floating-island classification for this chunk
+     * and its eight neighbours. Returns only chunks whose floating-gap arrays
+     * actually changed; the caller can resend those columns to clients.
+     */
+    public List<ChunkData> reclassifyFloatingAround(int chunkX, int chunkZ) {
+        List<ChunkData> changed = null;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                ChunkData candidate = chunk(chunkX + dx, chunkZ + dz);
+                if (candidate == null || !candidate.hasFloatingCandidates()) {
+                    continue;
+                }
+                if (candidate.recomputeFloatingLayers(this)) {
+                    if (changed == null) {
+                        changed = new ArrayList<>(4);
+                    }
+                    changed.add(candidate);
+                }
+            }
+        }
+        return changed == null ? Collections.emptyList() : changed;
     }
 
     public void clear() {

@@ -24,12 +24,17 @@ public final class WorldCache {
     public record CachedColumn(Column column, LightData light, ChunkData data, long cachedAt) {
     }
 
+    public record RefreshRequest(World world, int chunkX, int chunkZ) {
+    }
+
     private final BlockClassifier classifier;
     private final java.util.concurrent.atomic.LongAdder evictedChunks = new java.util.concurrent.atomic.LongAdder();
     private final int fallbackFillState;
     private final Map<UUID, WorldData> worlds = new ConcurrentHashMap<>();
     private final Map<UUID, Map<Long, CachedColumn>> columns = new ConcurrentHashMap<>();
     private final Map<UUID, java.util.Set<Long>> stale = new ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentLinkedQueue<RefreshRequest> refreshes =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     public WorldCache(ClientVersion version) {
         this.classifier = new BlockClassifier(version);
@@ -70,10 +75,31 @@ public final class WorldCache {
         ChunkData created = new ChunkData(column.getX(), column.getZ(), data.minSectionY(), data.sectionCount(),
                 column.getChunks(), classifier, data.defaultFillStateId());
         data.putChunk(created);
+        enqueueChanged(world, data.reclassifyFloatingAround(created.chunkX(), created.chunkZ()), created);
         CachedColumn cached = new CachedColumn(column, light, created, System.currentTimeMillis());
         worldColumns.put(key, cached);
         trim(world, worldColumns);
         return cached;
+    }
+
+    private void enqueueChanged(World world, java.util.List<ChunkData> changed, ChunkData skip) {
+        if (changed == null || changed.isEmpty()) {
+            return;
+        }
+        for (ChunkData data : changed) {
+            if (data == skip) {
+                continue;
+            }
+            refreshes.add(new RefreshRequest(world, data.chunkX(), data.chunkZ()));
+        }
+    }
+
+    public RefreshRequest pollRefresh() {
+        return refreshes.poll();
+    }
+
+    public void clearRefreshes() {
+        refreshes.clear();
     }
 
     private static boolean sameHeightmaps(Column a, Column b) {
@@ -116,7 +142,12 @@ public final class WorldCache {
         // A packet-carried change updates the shared column directly; the chunk
         // is no longer stale for the next incoming real column packet.
         clearStale(world, WorldData.chunkKey(x >> 4, z >> 4));
-        return data.applyBlockChange(x, y, z, stateId);
+        dev.serverdev.vision.core.world.ChunkData.BlockUpdate update = data.applyBlockChange(x, y, z, stateId);
+        if (update != null) {
+            enqueueChanged(world, data.reclassifyFloatingAround(x >> 4, z >> 4),
+                    data.chunk(x >> 4, z >> 4));
+        }
+        return update;
     }
 
     /** Marks a chunk whose server-side blocks may have changed without a packet update. */
@@ -154,6 +185,7 @@ public final class WorldCache {
         WorldData data = worlds.get(world.getUID());
         if (data != null) {
             data.removeChunk(chunkX, chunkZ);
+            enqueueChanged(world, data.reclassifyFloatingAround(chunkX, chunkZ), null);
         }
         Map<Long, CachedColumn> worldColumns = columns.get(world.getUID());
         if (worldColumns != null) {
@@ -172,6 +204,7 @@ public final class WorldCache {
         worlds.clear();
         columns.clear();
         stale.clear();
+        refreshes.clear();
     }
 
     private void trim(World world, Map<Long, CachedColumn> worldColumns) {

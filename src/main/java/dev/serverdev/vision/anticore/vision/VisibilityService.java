@@ -452,6 +452,7 @@ public final class VisibilityService {
         resendBudget = config.resend().maxChunksPerTick();
         updateHolds(now);
         drainDirtyBlocks();
+        drainChunkRefreshes();
         drainCompleted();
         // Rotate the starting player every tick. Breaking at the soft deadline
         // from a fixed start let early players consume the whole budget and
@@ -472,6 +473,31 @@ public final class VisibilityService {
             }
         }
         prepareResends();
+    }
+
+    /**
+     * A chunk arriving or changing can turn a previously ambiguous cave roof
+     * into a confirmed floating island (or the reverse). Re-mask the affected
+     * columns for their viewers so their client terrain matches the new
+     * classification.
+     */
+    private void drainChunkRefreshes() {
+        for (int i = 0; i < 8; i++) {
+            WorldCache.RefreshRequest request = worlds.pollRefresh();
+            if (request == null) {
+                return;
+            }
+            World world = request.world();
+            if (world == null || world.getPlayers().isEmpty()) {
+                continue;
+            }
+            try {
+                world.refreshChunk(request.chunkX(), request.chunkZ());
+            } catch (RuntimeException ex) {
+                plugin.getLogger().log(Level.FINE, "Chunk refresh failed at "
+                        + request.chunkX() + "," + request.chunkZ(), ex);
+            }
+        }
     }
 
     private void processPlayer(Player player, long deadline) {
