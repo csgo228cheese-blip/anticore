@@ -1,5 +1,6 @@
 package dev.serverdev.vision.anticore.config;
 
+import dev.serverdev.vision.core.block.BlockClassifier;
 import dev.serverdev.vision.core.prediction.PredictionSettings;
 import dev.serverdev.vision.core.visibility.VisibilitySettings;
 import org.bukkit.configuration.ConfigurationSection;
@@ -8,7 +9,10 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Logger;
 
 public final class ConfigLoader {
@@ -128,6 +132,18 @@ public final class ConfigLoader {
             }
         }
 
+        Set<String> transparentBlocks = normalizedBlockNames(yaml, "landscape.transparent-blocks", logger);
+        Set<String> opaqueBlocks = normalizedBlockNames(yaml, "landscape.opaque-blocks", logger);
+        for (String name : transparentBlocks) {
+            if (opaqueBlocks.remove(name)) {
+                logger.warning("landscape: '" + name + "' is listed in both transparent-blocks and"
+                        + " opaque-blocks; transparent wins");
+            }
+        }
+        PluginConfig.Landscape landscape = new PluginConfig.Landscape(
+                transparentBlocks, opaqueBlocks,
+                yaml.getBoolean("landscape.player-builds-transparent", false));
+
         return new PluginConfig(
                 version,
                 yaml.getBoolean("enabled", true),
@@ -150,8 +166,30 @@ public final class ConfigLoader {
                 sharedCache,
                 yaml.getBoolean("raycast.strict", true),
                 Map.copyOf(worlds),
+                landscape,
                 yaml.getBoolean("debug", false)
         );
+    }
+
+    private static Set<String> normalizedBlockNames(YamlConfiguration yaml, String path, Logger logger) {
+        List<String> raw;
+        if (yaml.isList(path)) {
+            raw = yaml.getStringList(path);
+        } else if (yaml.isString(path)) {
+            raw = List.of(yaml.getString(path, ""));
+        } else {
+            return new LinkedHashSet<>();
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (String value : raw) {
+            String name = BlockClassifier.normalizeName(value);
+            if (name.isEmpty() || name.contains(":")) {
+                logger.warning(path + ": unsupported block name '" + value + "'; ignored");
+                continue;
+            }
+            names.add(name);
+        }
+        return names;
     }
 
     private static int migratedInt(YamlConfiguration yaml, String path, int oldDefault, int newDefault,

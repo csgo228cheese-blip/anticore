@@ -106,6 +106,45 @@ class ConfigLoaderTest {
         assertEquals(128, config.lookAhead().rayCount());
     }
 
+    @Test
+    void landscapeBlockOverridesAndPlayerBuildsAreParsed() throws IOException {
+        PluginConfig config = load("""
+                config-version: 3
+                landscape:
+                  transparent-blocks:
+                    - minecraft:Oak_Planks
+                    - GLASS
+                  opaque-blocks:
+                    - glass
+                    - leaves
+                  player-builds-transparent: true
+                """);
+        assertEquals(java.util.Set.of("oak_planks", "glass"), config.landscape().transparentBlocks());
+        assertEquals(java.util.Set.of("leaves"), config.landscape().opaqueBlocks(),
+                "transparent-blocks wins over a conflicting opaque-blocks entry");
+        assertTrue(config.landscape().playerBuildsTransparent());
+    }
+
+    @Test
+    void landscapeDefaultsToNoOverridesAndOpaquePlayerBuilds() throws IOException {
+        PluginConfig config = load("""
+                config-version: 3
+                """);
+        assertTrue(config.landscape().transparentBlocks().isEmpty());
+        assertTrue(config.landscape().opaqueBlocks().isEmpty());
+        assertFalse(config.landscape().playerBuildsTransparent());
+    }
+
+    @Test
+    void landscapeSingleStringBlockNameIsAccepted() throws IOException {
+        PluginConfig config = load("""
+                config-version: 3
+                landscape:
+                  transparent-blocks: minecraft:oak_planks
+                """);
+        assertEquals(java.util.Set.of("oak_planks"), config.landscape().transparentBlocks());
+    }
+
     private PluginConfig load(String yaml) throws IOException {
         Path file = tempDir.resolve("config-" + Math.random() + ".yml");
         Files.writeString(file, yaml);

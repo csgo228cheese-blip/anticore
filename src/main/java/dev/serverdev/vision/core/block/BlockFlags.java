@@ -41,6 +41,11 @@ public final class BlockFlags {
      * what is surface or near-surface, never as a replacement.
      */
     public static final int GRASS = 1 << 10;
+    /**
+     * The block state was made transparent by the configurable
+     * {@code landscape.transparent-blocks} override.
+     */
+    public static final int TRANSPARENT_OVERRIDE = 1 << 11;
 
     private BlockFlags() {
     }
@@ -83,5 +88,9 @@ public final class BlockFlags {
 
     public static boolean isGrass(int flags) {
         return (flags & GRASS) != 0;
+    }
+
+    public static boolean isTransparentOverride(int flags) {
+        return (flags & TRANSPARENT_OVERRIDE) != 0;
     }
 }

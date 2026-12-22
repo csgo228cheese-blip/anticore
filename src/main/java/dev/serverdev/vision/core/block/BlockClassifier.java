@@ -6,6 +6,7 @@ import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState
 import com.github.retrooper.packetevents.protocol.world.states.type.StateType;
 
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 
@@ -62,17 +63,61 @@ public final class BlockClassifier {
     );
 
     private final ClientVersion version;
+    private final Set<String> transparentNames;
+    private final Set<String> opaqueNames;
     /**
      * Global ids are well below this bound on every vanilla version; larger
-     * ids bypass the cache. Flags use bits up to 1 &lt;&lt; 9 (WATER/TERRAIN),
-     * so the cache must not be a byte array: truncating to 8 bits silently
-     * dropped TERRAIN and WATER and made hidden lava/terrain look like
-     * non-terrain fill.
+     * ids bypass the cache. Flags use bits up to 1 &lt;&lt; 11
+     * (WATER/TERRAIN/GRASS/TRANSPARENT_OVERRIDE), so the cache must not be a
+     * byte array: truncating to 8 bits silently dropped TERRAIN and WATER and
+     * made hidden lava/terrain look like non-terrain fill.
      */
     private final short[] cache = new short[131_072];
 
     public BlockClassifier(ClientVersion version) {
+        this(version, Set.of(), Set.of());
+    }
+
+    /**
+     * @param transparent block names (with or without {@code minecraft:}) forced
+     *                    transparent: rays pass through them like water and they
+     *                    never define the landscape surface
+     * @param opaque      block names forced opaque, overriding built-in
+     *                    see-through materials
+     */
+    public BlockClassifier(ClientVersion version, Set<String> transparent, Set<String> opaque) {
         this.version = version;
+        Set<String> transparentSet = normalizeNames(transparent);
+        Set<String> opaqueSet = new HashSet<>(normalizeNames(opaque));
+        opaqueSet.removeAll(transparentSet);
+        this.transparentNames = Set.copyOf(transparentSet);
+        this.opaqueNames = Set.copyOf(opaqueSet);
+    }
+
+    /** Normalises config/protocol block names to the bare lower-case name. */
+    public static String normalizeName(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        String name = raw.trim().toLowerCase(Locale.ROOT).replace(' ', '_');
+        if (name.startsWith("minecraft:")) {
+            name = name.substring("minecraft:".length());
+        }
+        return name;
+    }
+
+    private static Set<String> normalizeNames(Set<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> result = new HashSet<>();
+        for (String value : raw) {
+            String name = normalizeName(value);
+            if (!name.isEmpty()) {
+                result.add(name);
+            }
+        }
+        return result;
     }
 
     /**
@@ -114,7 +159,7 @@ public final class BlockClassifier {
             return BlockFlags.AIR;
         }
         MaterialType material = type.getMaterialType();
-        String name = type.getName() == null ? "" : type.getName().toLowerCase(Locale.ROOT);
+        String name = normalizeName(type.getName());
         boolean liquid = material != null && LIQUID_MATERIALS.contains(material);
         boolean transparent = isTransparent(material, name);
         // Every liquid, including lava, is see-through for visibility: a lava
@@ -151,6 +196,48 @@ public final class BlockClassifier {
         }
         if (isGrassName(name)) {
             flags |= BlockFlags.GRASS;
+        }
+        if (!name.isEmpty()) {
+            if (transparentNames.contains(name)) {
+                flags = transparentFlags(flags);
+                if ((flags & BlockFlags.AIR) == 0) {
+                    flags |= BlockFlags.TRANSPARENT_OVERRIDE;
+                }
+            } else if (opaqueNames.contains(name)) {
+                flags = opaqueFlags(flags);
+            }
+        }
+        return flags;
+    }
+
+    /**
+     * Applies transparent semantics to a classified block: like water it does
+     * not occlude rays, is visible media and never defines the landscape
+     * surface or the grass ground anchor.
+     */
+    public static int transparentFlags(int flags) {
+        if ((flags & BlockFlags.AIR) != 0) {
+            return flags;
+        }
+        flags &= ~(BlockFlags.OCCLUDING | BlockFlags.LANDSCAPE | BlockFlags.GRASS);
+        flags |= BlockFlags.VISIBLE_MEDIA;
+        return flags;
+    }
+
+    /**
+     * Applies opaque semantics to a classified block: it occludes rays and, for
+     * non-liquid non-tree blocks, defines the landscape surface again.
+     */
+    public static int opaqueFlags(int flags) {
+        if ((flags & BlockFlags.AIR) != 0) {
+            return flags;
+        }
+        flags &= ~BlockFlags.VISIBLE_MEDIA;
+        flags |= BlockFlags.OCCLUDING;
+        if ((flags & BlockFlags.LIQUID) == 0 && (flags & BlockFlags.TREE) == 0) {
+            flags |= BlockFlags.LANDSCAPE;
+        } else {
+            flags &= ~BlockFlags.LANDSCAPE;
         }
         return flags;
     }

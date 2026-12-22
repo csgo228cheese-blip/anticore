@@ -1,9 +1,12 @@
 package dev.serverdev.vision.anticore.listener;
 
 import dev.serverdev.vision.anticore.AntiCorePlugin;
+import dev.serverdev.vision.anticore.world.PlayerBuildStore;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
+import org.bukkit.block.BlockState;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -14,6 +17,7 @@ import org.bukkit.event.block.BlockFadeEvent;
 import org.bukkit.event.block.BlockFormEvent;
 import org.bukkit.event.block.BlockFromToEvent;
 import org.bukkit.event.block.BlockGrowEvent;
+import org.bukkit.event.block.BlockMultiPlaceEvent;
 import org.bukkit.event.block.BlockPistonExtendEvent;
 import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.block.BlockPlaceEvent;
@@ -70,60 +74,97 @@ public final class SessionListener implements Listener {
         plugin.worlds().markBlockStale(block.getWorld(), block.getX(), block.getZ());
     }
 
+    private PlayerBuildStore builds() {
+        return plugin.playerBuilds();
+    }
+
+    private void placed(Block block) {
+        PlayerBuildStore store = builds();
+        if (store != null) {
+            store.add(block.getWorld(), block.getX(), block.getY(), block.getZ());
+        }
+    }
+
+    private void unplaced(Block block) {
+        PlayerBuildStore store = builds();
+        if (store != null) {
+            store.remove(block.getWorld(), block.getX(), block.getY(), block.getZ());
+        }
+    }
+
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockPlace(BlockPlaceEvent event) {
+        placed(event.getBlockPlaced());
+        if (event instanceof BlockMultiPlaceEvent multi) {
+            for (BlockState state : multi.getReplacedBlockStates()) {
+                PlayerBuildStore store = builds();
+                if (store != null) {
+                    store.add(state.getWorld(), state.getX(), state.getY(), state.getZ());
+                }
+            }
+        }
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBreak(BlockBreakEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockBurn(BlockBurnEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockFade(BlockFadeEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockForm(BlockFormEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockGrow(BlockGrowEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockSpread(BlockSpreadEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockFromTo(BlockFromToEvent event) {
         stale(event.getBlock());
+        unplaced(event.getToBlock());
         stale(event.getToBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onLeavesDecay(LeavesDecayEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityChangeBlock(EntityChangeBlockEvent event) {
+        unplaced(event.getBlock());
         stale(event.getBlock());
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onBlockExplode(BlockExplodeEvent event) {
         for (Block block : event.blockList()) {
+            unplaced(block);
             stale(block);
         }
     }
@@ -131,6 +172,7 @@ public final class SessionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onEntityExplode(EntityExplodeEvent event) {
         for (Block block : event.blockList()) {
+            unplaced(block);
             stale(block);
         }
     }
@@ -138,6 +180,7 @@ public final class SessionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPistonExtend(BlockPistonExtendEvent event) {
         stale(event.getBlock());
+        moveBuilds(event.getBlocks(), event.getDirection());
         for (Block block : event.getBlocks()) {
             stale(block);
         }
@@ -146,14 +189,53 @@ public final class SessionListener implements Listener {
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onPistonRetract(BlockPistonRetractEvent event) {
         stale(event.getBlock());
+        moveBuilds(event.getBlocks(), event.getDirection().getOppositeFace());
         for (Block block : event.getBlocks()) {
             stale(block);
+        }
+    }
+
+    /**
+     * Moves player-build provenance with piston-moved blocks. All sources and
+     * destinations are cleared first, then provenance returns at the
+     * destination of every moved block that had it.
+     */
+    private void moveBuilds(java.util.List<Block> blocks, BlockFace offset) {
+        PlayerBuildStore store = builds();
+        if (store == null || blocks.isEmpty()) {
+            return;
+        }
+        int size = blocks.size();
+        boolean[] wasPlaced = new boolean[size];
+        Block[] destinations = new Block[size];
+        for (int i = 0; i < size; i++) {
+            Block block = blocks.get(i);
+            World world = block.getWorld();
+            wasPlaced[i] = store.touches(world, block.getX(), block.getY(), block.getZ());
+            destinations[i] = block.getRelative(offset);
+        }
+        for (int i = 0; i < size; i++) {
+            Block source = blocks.get(i);
+            Block destination = destinations[i];
+            World world = source.getWorld();
+            store.remove(world, source.getX(), source.getY(), source.getZ());
+            store.remove(world, destination.getX(), destination.getY(), destination.getZ());
+        }
+        for (int i = 0; i < size; i++) {
+            if (wasPlaced[i]) {
+                Block destination = destinations[i];
+                store.add(destination.getWorld(), destination.getX(), destination.getY(), destination.getZ());
+            }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onStructureGrow(StructureGrowEvent event) {
         for (org.bukkit.block.BlockState state : event.getBlocks()) {
+            PlayerBuildStore store = builds();
+            if (store != null) {
+                store.remove(state.getWorld(), state.getX(), state.getY(), state.getZ());
+            }
             stale(state.getBlock());
         }
     }
@@ -198,6 +280,10 @@ public final class SessionListener implements Listener {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldUnload(WorldUnloadEvent event) {
+        PlayerBuildStore store = builds();
+        if (store != null) {
+            store.unloadWorld(event.getWorld());
+        }
         plugin.worlds().removeWorld(event.getWorld());
         plugin.layers().onWorldUnload(event.getWorld());
     }

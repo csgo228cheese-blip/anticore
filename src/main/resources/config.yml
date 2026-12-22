@@ -128,6 +128,20 @@ entity-info:
   # change while NameTags-style cheats read garbage values.
   spoof-visible: true
 
+# Landscape block classification and player-built block handling.
+# Transparent blocks behave like water for visibility rays: rays pass through
+# them, they stay visible media and they never define the landscape surface.
+landscape:
+  # Block names (oak_planks or minecraft:oak_planks) forced transparent.
+  transparent-blocks: []
+  # Block names forced opaque even when the built-in classifier treats them as
+  # see-through (glass, leaves, ...).
+  opaque-blocks: []
+  # Treat blocks placed by players as transparent (rays pass through them like
+  # water). false = player builds stay opaque (default). Positions are tracked
+  # from block placement/removal events and persisted under player-builds/.
+  player-builds-transparent: false
+
 # Worlds where AntiCore computes visibility. Consumers still apply their own
 # per-world switches on top of this.
 worlds:

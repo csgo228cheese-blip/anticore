@@ -40,6 +40,14 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Landscape surface and grass anchor** - the surface of a column is its highest solid landscape block; `grass_block` is tracked as a second ground-surface anchor (near the surface) and exposed as `grassSurfaceY`. Grass near-surface bands stay protected and grass below a ray marks a column as open exterior in gap tests, alongside the existing landscape system. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
   ground below them.
+* **Configurable transparency and player builds** - `landscape.transparent-blocks` adds block
+  names that behave like water for rays (no occlusion, visible media, never a landscape surface or
+  grass anchor); `landscape.opaque-blocks` forces built-in see-through blocks opaque again. If a
+  block is in both lists, transparent wins. With `landscape.player-builds-transparent: true`
+  (default `false`), blocks placed by players are tracked from placement/removal events, persisted
+  per world under `player-builds/<world-uuid>.bin` and treated as transparent the same way; piston
+  moves, explosions, growth and fluid/block transformations clear or move that provenance.
+  Changing these keys requires `/anticore reload`.
 * **Floating islands, arches and overhangs** - every gap under a raised landscape mass is tested
   for exterior openness at the top, middle and bottom of the gap: horizontal rays must reach at
   least two cardinal directions of open sky/water above the surrounding terrain. A generated
@@ -113,7 +121,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.8.1.jar`.
+The plugin is written to `target/AntiCore-1.9.0.jar`.
 
 ```bash
 mvn test
@@ -122,12 +130,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.8.1.jar` in `plugins/`.
+2. Put `AntiCore-1.9.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.8.1`).
+`com.github.csgo228cheese-blip:anticore:1.9.0`).
 
 ## Configuration
 
@@ -160,6 +168,9 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `resend.max-chunks-per-update` | `512` | Maximum chunks queued from one update |
 | `raycast.strict` | `true` | Test the target's own block cell for partial occluders; only a hit at the exact sample endpoint is ignored |
 | `entity-info.spoof-visible` | `true` | Replace visible players' equipment counts/enchantments, health/absorption and spoofable attributes with deterministic decoys |
+| `landscape.transparent-blocks` | `[]` | Block names treated as transparent like water: rays pass through, they never define the landscape surface |
+| `landscape.opaque-blocks` | `[]` | Block names forced opaque, overriding built-in see-through materials |
+| `landscape.player-builds-transparent` | `false` | Treat blocks placed by players as transparent; positions persist under `player-builds/` |
 
 Legacy keys `visibility.near-radius`, `visibility.dilation-radius` and
 `visibility.backfill-depth` are still parsed for old configs but do not change the line-of-sight

@@ -5,15 +5,17 @@ import com.github.retrooper.packetevents.protocol.world.chunk.Column;
 import com.github.retrooper.packetevents.protocol.world.chunk.LightData;
 import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
 import dev.serverdev.vision.core.block.BlockClassifier;
-import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.world.BlockTransparency;
 import dev.serverdev.vision.core.world.ChunkData;
 import dev.serverdev.vision.core.world.WorldData;
 import org.bukkit.World;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 
 /**
  * Owns per-world terrain metadata. The first received column of a chunk is the
@@ -30,6 +32,7 @@ public final class WorldCache {
     }
 
     private final BlockClassifier classifier;
+    private final Function<World, BlockTransparency.Source> transparencySources;
     private final java.util.concurrent.atomic.LongAdder evictedChunks = new java.util.concurrent.atomic.LongAdder();
     private final int fallbackFillState;
     private final Map<UUID, WorldData> worlds = new ConcurrentHashMap<>();
@@ -42,14 +45,22 @@ public final class WorldCache {
             new java.util.concurrent.ConcurrentLinkedQueue<>();
 
     public WorldCache(ClientVersion version) {
-        this.classifier = new BlockClassifier(version);
+        this(version, Set.of(), Set.of(), world -> BlockTransparency.Source.NONE);
+    }
+
+    public WorldCache(ClientVersion version, Set<String> transparentBlocks, Set<String> opaqueBlocks,
+                      Function<World, BlockTransparency.Source> transparencySources) {
+        this.classifier = new BlockClassifier(version, transparentBlocks, opaqueBlocks);
+        this.transparencySources = transparencySources == null
+                ? world -> BlockTransparency.Source.NONE : transparencySources;
         WrappedBlockState stone = WrappedBlockState.getByString(version, "minecraft:stone");
         this.fallbackFillState = stone == null ? 1 : stone.getGlobalId();
     }
 
     public WorldData world(World world) {
         return worlds.computeIfAbsent(world.getUID(), id -> new WorldData(id, world.getName(),
-                world.getMinHeight(), world.getMaxHeight(), classifier, fallbackFillState));
+                world.getMinHeight(), world.getMaxHeight(), classifier, fallbackFillState,
+                transparencySources.apply(world)));
     }
 
     public BlockClassifier classifier() {
@@ -78,7 +89,8 @@ public final class WorldCache {
 // replace a null (empty) section, and the cached real column must see that
 // replacement too. Section objects themselves are mutated in place.
         ChunkData created = new ChunkData(column.getX(), column.getZ(), data.minSectionY(), data.sectionCount(),
-                column.getChunks(), classifier, data.defaultFillStateId());
+                column.getChunks(), classifier, data.defaultFillStateId(),
+                data.transparencyForChunk(column.getX(), column.getZ()));
         data.putChunk(created);
         enqueueChanged(world, data.reclassifyFloatingAround(created.chunkX(), created.chunkZ()), created);
         CachedColumn cached = new CachedColumn(column, light, created, System.currentTimeMillis());
@@ -176,12 +188,9 @@ public final class WorldCache {
         // is no longer stale for the next incoming real column packet.
         clearStale(world, WorldData.chunkKey(x >> 4, z >> 4));
         dev.serverdev.vision.core.world.ChunkData.BlockUpdate update = data.applyBlockChange(x, y, z, stateId);
-        if (update != null) {
-            boolean oldLandscape = BlockFlags.isLandscape(classifier.flags(update.oldStateId()));
-            boolean newLandscape = BlockFlags.isLandscape(classifier.flags(update.newStateId()));
-            if (oldLandscape != newLandscape) {
-                markFloatingDirty(world, x >> 4, z >> 4);
-            }
+        dev.serverdev.vision.core.world.ChunkData chunk = data.chunk(x >> 4, z >> 4);
+        if (update != null && chunk != null && chunk.needsFloatingRebuild()) {
+            markFloatingDirty(world, x >> 4, z >> 4);
         }
         return update;
     }

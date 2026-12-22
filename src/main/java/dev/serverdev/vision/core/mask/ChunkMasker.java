@@ -156,7 +156,7 @@ public final class ChunkMasker {
                         }
                     } else if (sectionData != null && !sectionData.isAirIndex(idx)) {
                         int id = source == null ? 0 : source.getBlockId(x, y, z);
-                        if (data.isPreservableState(id)) {
+                        if (data.isPreservableState(x, worldY, z, id)) {
                             // Keep rock/soil variety (granite, diorite, andesite,
                             // gravel, dirt, deepslate, ...) visible. Liquids,
                             // dripstone spikes and other non-full blocks are
@@ -234,7 +234,7 @@ public final class ChunkMasker {
                 int y = (idx >> 8) & 15;
                 int z = (idx >> 4) & 15;
                 int id = source.getBlockId(x, y, z);
-                if (data.isPreservableState(id)) {
+                if (data.isPreservableState(x, baseY + y, z, id)) {
                     count++;
                 } else {
                     copy.set(x, y, z, fill);

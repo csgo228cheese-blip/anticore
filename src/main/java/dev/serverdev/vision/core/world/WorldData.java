@@ -22,6 +22,7 @@ public final class WorldData implements VoxelWorld {
     private final int sectionCount;
     private final BlockClassifier classifier;
     private final int defaultFillStateId;
+    private final BlockTransparency.Source transparencySource;
     private static final java.util.concurrent.atomic.AtomicLong VERSION_BASE =
             new java.util.concurrent.atomic.AtomicLong();
 
@@ -44,6 +45,13 @@ public final class WorldData implements VoxelWorld {
 
     public WorldData(UUID worldId, String worldName, int minHeight, int maxHeight,
                      BlockClassifier classifier, int defaultFillStateId) {
+        this(worldId, worldName, minHeight, maxHeight, classifier, defaultFillStateId,
+                BlockTransparency.Source.NONE);
+    }
+
+    public WorldData(UUID worldId, String worldName, int minHeight, int maxHeight,
+                     BlockClassifier classifier, int defaultFillStateId,
+                     BlockTransparency.Source transparencySource) {
         this.worldId = worldId;
         this.worldName = worldName;
         this.minHeight = minHeight;
@@ -53,6 +61,7 @@ public final class WorldData implements VoxelWorld {
         this.sectionCount = maxSectionY - minSectionY + 1;
         this.classifier = classifier;
         this.defaultFillStateId = defaultFillStateId;
+        this.transparencySource = transparencySource == null ? BlockTransparency.Source.NONE : transparencySource;
     }
 
     public UUID worldId() {
@@ -89,6 +98,12 @@ public final class WorldData implements VoxelWorld {
 
     public int defaultFillStateId() {
         return defaultFillStateId;
+    }
+
+    /** Position-aware transparency rule of one chunk; never null. */
+    public BlockTransparency transparencyForChunk(int chunkX, int chunkZ) {
+        BlockTransparency value = transparencySource.forChunk(chunkX, chunkZ);
+        return value == null ? BlockTransparency.NONE : value;
     }
 
     public static long chunkKey(int chunkX, int chunkZ) {

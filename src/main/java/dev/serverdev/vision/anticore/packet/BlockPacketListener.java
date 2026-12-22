@@ -69,7 +69,11 @@ public final class BlockPacketListener implements PacketListener {
         var classifier = worlds.world(world).classifier();
         int oldFlags = classifier.flags(update.oldStateId());
         int newFlags = classifier.flags(stateId);
-        if (((oldFlags ^ newFlags) & BlockFlags.OCCLUDING) != 0) {
+        boolean occlusionChanged = ((oldFlags ^ newFlags) & BlockFlags.OCCLUDING) != 0;
+        boolean transparentOverride = ((oldFlags | newFlags) & BlockFlags.TRANSPARENT_OVERRIDE) != 0;
+        var builds = plugin.playerBuilds();
+        boolean buildTouched = builds != null && builds.touches(world, x, y, z);
+        if (occlusionChanged || transparentOverride || buildTouched) {
             visibility.onBlockChanged(world, x, y, z);
         }
         if (plugin.debug()) {

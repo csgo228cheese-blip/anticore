@@ -21,6 +21,8 @@ public final class ChunkData {
     private final BaseChunk[] sections;
     private final BlockClassifier classifier;
     private final int defaultFillStateId;
+    /** Position-aware transparency rule for this chunk (player builds); NONE fast path. */
+    private volatile BlockTransparency placed;
 
     private final AtomicReferenceArray<SectionData> sectionData;
     private final java.util.concurrent.locks.ReentrantReadWriteLock sectionLock =
@@ -56,7 +58,7 @@ public final class ChunkData {
     private volatile boolean hasFloatingCandidates;
     /** A block edit invalidated the open-gap classification. */
     private volatile boolean localFloatingDirty;
-    private final boolean[] openWater = new boolean[256];
+    private volatile boolean[] openWater = new boolean[256];
     private volatile boolean hasOpenWater;
     private volatile int maxSurfaceY;
     private volatile int minSurfaceY;
@@ -64,6 +66,12 @@ public final class ChunkData {
 
     public ChunkData(int chunkX, int chunkZ, int minSectionY, int sectionCount, BaseChunk[] sections,
                      BlockClassifier classifier, int defaultFillStateId) {
+        this(chunkX, chunkZ, minSectionY, sectionCount, sections, classifier, defaultFillStateId,
+                BlockTransparency.NONE);
+    }
+
+    public ChunkData(int chunkX, int chunkZ, int minSectionY, int sectionCount, BaseChunk[] sections,
+                     BlockClassifier classifier, int defaultFillStateId, BlockTransparency placed) {
         this.chunkX = chunkX;
         this.chunkZ = chunkZ;
         this.minSectionY = minSectionY;
@@ -71,15 +79,35 @@ public final class ChunkData {
         this.sections = sections;
         this.classifier = classifier;
         this.defaultFillStateId = defaultFillStateId;
+        this.placed = placed == null ? BlockTransparency.NONE : placed;
         this.sectionData = new AtomicReferenceArray<>(sectionCount);
         int[] grass = new int[256];
-        this.surfaceY = computeSurface(sections, minSectionY, classifier, openWater, grass);
+        this.surfaceY = computeSurface(sections, minSectionY, classifier, openWater, grass,
+                this.placed, chunkX, chunkZ);
         this.grassSurfaceY = grass;
-        this.hasFloatingCandidates = hasFloatingCandidate(sections, minSectionY, classifier,
-                this.surfaceY, minSectionY * 16);
+        this.hasFloatingCandidates = hasFloatingCandidate();
         this.hasOpenWater = anyOpenWater(openWater);
         recomputeSurfaceBounds();
         this.version = 1;
+    }
+
+    /**
+     * Flags of one cell with the position-aware transparency rule applied.
+     * A player-built (or otherwise position-transparent) block behaves like
+     * water for rays and never defines the landscape surface.
+     */
+    private int flagsAt(int lx, int worldY, int lz, int stateId) {
+        return flagsAt(classifier, placed, chunkX << 4, chunkZ << 4, lx, worldY, lz, stateId);
+    }
+
+    private static int flagsAt(BlockClassifier classifier, BlockTransparency placed,
+                               int originX, int originZ, int lx, int worldY, int lz, int stateId) {
+        int flags = classifier.flags(stateId);
+        if (placed != BlockTransparency.NONE && (flags & BlockFlags.AIR) == 0
+                && placed.isTransparent(originX + lx, worldY, originZ + lz)) {
+            return BlockClassifier.transparentFlags(flags);
+        }
+        return flags;
     }
 
     public int chunkX() {
@@ -118,7 +146,15 @@ public final class ChunkData {
      * terrain.
      */
     public boolean isPreservableState(int stateId) {
-        int flags = classifier.flags(stateId);
+        return isPreservableFlags(classifier.flags(stateId));
+    }
+
+    /** Position-aware variant: player-built transparent blocks are never preserved. */
+    public boolean isPreservableState(int lx, int worldY, int lz, int stateId) {
+        return isPreservableFlags(flagsAt(lx, worldY, lz, stateId));
+    }
+
+    private static boolean isPreservableFlags(int flags) {
         return BlockFlags.isNatural(flags)
                 && (flags & BlockFlags.OCCLUDING) != 0
                 && (flags & BlockFlags.LIQUID) == 0
@@ -297,7 +333,8 @@ public final class ChunkData {
         try {
             data = sectionData.get(index);
             if (data == null) {
-                data = SectionData.buildFromBaseChunk(index, sections[index], classifier, defaultFillStateId);
+                data = SectionData.buildFromBaseChunk(index, sections[index], classifier, defaultFillStateId,
+                        placed, chunkX << 4, (minSectionY + index) << 4, chunkZ << 4);
                 sectionData.set(index, data);
             }
             return data;
@@ -346,14 +383,33 @@ public final class ChunkData {
             int lz = worldZ & 15;
             int oldState = section.getBlockId(lx, ly, lz);
             section.set(lx, ly, lz, stateId);
-            sectionData.set(idx, null);
             int col = (lz << 4) | lx;
             int old = surfaceY[col];
-            int oldFlags = classifier.flags(oldState);
-            int newFlags = classifier.flags(stateId);
-            if (BlockFlags.isLandscape(oldFlags) != BlockFlags.isLandscape(newFlags)) {
+            // A placement event may have added the first transparency rule for
+            // this chunk before its block-change packet arrives.
+            BlockTransparency currentPlaced = worldData == null ? placed
+                    : worldData.transparencyForChunk(chunkX, chunkZ);
+            boolean transparencyChanged = currentPlaced != placed;
+            if (transparencyChanged) {
+                placed = currentPlaced;
+                for (int i = 0; i < sectionCount; i++) {
+                    sectionData.set(i, null);
+                }
+            } else {
+                sectionData.set(idx, null);
+            }
+            int oldRawFlags = classifier.flags(oldState);
+            int newFlags = flagsAt(lx, worldY, lz, stateId);
+            if (BlockFlags.isLandscape(oldRawFlags) != BlockFlags.isLandscape(newFlags)) {
                 localFloatingDirty = true;
             }
+            if (transparencyChanged || placed != BlockTransparency.NONE) {
+                recomputeColumn(lx, lz);
+                recomputeSurfaceBounds();
+                version++;
+                return new BlockUpdate(oldState, stateId, old, surfaceY[col]);
+            }
+            int oldFlags = oldRawFlags;
             if (oldFlags == newFlags && oldState == stateId) {
                 version++;
                 return new BlockUpdate(oldState, stateId, old, old);
@@ -401,6 +457,20 @@ public final class ChunkData {
         }
     }
 
+    /** Recomputes surface, grass anchor and open-water policy of one column. */
+    private void recomputeColumn(int lx, int lz) {
+        int col = (lz << 4) | lx;
+        int[] nextSurface = surfaceY.clone();
+        int[] nextGrass = grassSurfaceY.clone();
+        boolean[] nextWater = openWater.clone();
+        scanColumn(sections, minSectionY, classifier, placed, chunkX, chunkZ, lx, lz,
+                nextSurface, nextGrass, nextWater, col);
+        surfaceY = nextSurface;
+        grassSurfaceY = nextGrass;
+        openWater = nextWater;
+        hasOpenWater = anyOpenWater(nextWater);
+    }
+
     private int scanDownForGrass(int fromSection, int lx, int lz, int startY, int minScanY) {
         int idx = fromSection;
         int y = Math.min(startY, maxSurfaceY);
@@ -420,7 +490,7 @@ public final class ChunkData {
             BaseChunk section = sections[idx];
             if (section != null && !section.isEmpty()) {
                 while (y >= base && y >= minScanY) {
-                    if ((classifier.flags(section.getBlockId(lx, y & 15, lz)) & BlockFlags.GRASS) != 0) {
+                    if ((flagsAt(lx, y, lz, section.getBlockId(lx, y & 15, lz)) & BlockFlags.GRASS) != 0) {
                         return y;
                     }
                     y--;
@@ -465,7 +535,7 @@ public final class ChunkData {
                 continue;
             }
             while (y >= base) {
-                int flags = classifier.flags(section.getBlockId(lx, y & 15, lz));
+                int flags = flagsAt(lx, y, lz, section.getBlockId(lx, y & 15, lz));
                 if ((flags & BlockFlags.LANDSCAPE) != 0) {
                     return y;
                 }
@@ -483,15 +553,19 @@ public final class ChunkData {
         int col = (lz << 4) | lx;
         boolean open = scanOpenWater(lx, lz, surfaceY[col], sections, minSectionY);
         if (openWater[col] != open) {
-            openWater[col] = open;
-            hasOpenWater = anyOpenWater(openWater);
+            boolean[] next = openWater.clone();
+            next[col] = open;
+            openWater = next;
+            hasOpenWater = anyOpenWater(next);
         }
     }
 
     private void recomputeOpenWater(int lx, int lz, int surface) {
         int col = (lz << 4) | lx;
-        openWater[col] = scanOpenWater(lx, lz, surface, sections, minSectionY);
-        hasOpenWater = anyOpenWater(openWater);
+        boolean[] next = openWater.clone();
+        next[col] = scanOpenWater(lx, lz, surface, sections, minSectionY);
+        openWater = next;
+        hasOpenWater = anyOpenWater(next);
     }
 
     private static boolean anyOpenWater(boolean[] columns) {
@@ -523,7 +597,7 @@ public final class ChunkData {
                 continue;
             }
             for (int y = from; y >= base && y > surface; y--) {
-                int flags = classifier.flags(section.getBlockId(lx, y & 15, lz));
+                int flags = flagsAt(lx, y, lz, section.getBlockId(lx, y & 15, lz));
                 if ((flags & BlockFlags.WATER) != 0) {
                     return true;
                 }
@@ -557,51 +631,61 @@ public final class ChunkData {
      * highest landscape block of every column.</p>
      */
     private static int[] computeSurface(BaseChunk[] sections, int minSectionY, BlockClassifier classifier,
-                                        boolean[] openWater, int[] grassSurface) {
+                                        boolean[] openWater, int[] grassSurface,
+                                        BlockTransparency placed, int chunkX, int chunkZ) {
         int[] surface = new int[256];
-        int minY = minSectionY * 16;
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
-                int col = (z << 4) | x;
-                int found = minY - 1;
-                int grassFound = minY - 1;
-                boolean water = false;
-                outer:
-                for (int idx = sections.length - 1; idx >= 0; idx--) {
-                    BaseChunk section = sections[idx];
-                    if (section == null || section.isEmpty()) {
-                        continue;
-                    }
-                    for (int y = 15; y >= 0; y--) {
-                        int worldY = (minSectionY + idx) * 16 + y;
-                        int flags = classifier.flags(section.getBlockId(x, y, z));
-                        if ((flags & BlockFlags.TREE) != 0) {
-                            continue;
-                        }
-                        if (found == minY - 1) {
-                            if ((flags & BlockFlags.LANDSCAPE) != 0) {
-                                found = worldY;
-                            } else if ((flags & BlockFlags.WATER) != 0) {
-                                water = true;
-                            }
-                        }
-                        if (grassFound == minY - 1 && (flags & BlockFlags.GRASS) != 0) {
-                            grassFound = worldY;
-                        }
-                        if (found != minY - 1) {
-                            if (grassFound != minY - 1
-                                    || worldY <= found - GRASS_SURFACE_SCAN_DEPTH) {
-                                break outer;
-                            }
-                        }
-                    }
-                }
-                surface[col] = found;
-                grassSurface[col] = grassFound;
-                openWater[col] = water;
+                scanColumn(sections, minSectionY, classifier, placed, chunkX, chunkZ, x, z,
+                        surface, grassSurface, openWater, (z << 4) | x);
             }
         }
         return surface;
+    }
+
+    /** Scans one column from the top for landscape surface, grass anchor and open water. */
+    private static void scanColumn(BaseChunk[] sections, int minSectionY, BlockClassifier classifier,
+                                   BlockTransparency placed, int chunkX, int chunkZ, int lx, int lz,
+                                   int[] surface, int[] grassSurface, boolean[] openWater, int col) {
+        int minY = minSectionY * 16;
+        int found = minY - 1;
+        int grassFound = minY - 1;
+        boolean water = false;
+        outer:
+        for (int idx = sections.length - 1; idx >= 0; idx--) {
+            BaseChunk section = sections[idx];
+            if (section == null || section.isEmpty()) {
+                continue;
+            }
+            int base = (minSectionY + idx) * 16;
+            for (int y = 15; y >= 0; y--) {
+                int worldY = base + y;
+                int flags = flagsAt(classifier, placed, chunkX << 4, chunkZ << 4,
+                        lx, worldY, lz, section.getBlockId(lx, y, lz));
+                if ((flags & BlockFlags.TREE) != 0) {
+                    continue;
+                }
+                if (found == minY - 1) {
+                    if ((flags & BlockFlags.LANDSCAPE) != 0) {
+                        found = worldY;
+                    } else if ((flags & BlockFlags.WATER) != 0) {
+                        water = true;
+                    }
+                }
+                if (grassFound == minY - 1 && (flags & BlockFlags.GRASS) != 0) {
+                    grassFound = worldY;
+                }
+                if (found != minY - 1) {
+                    if (grassFound != minY - 1
+                            || worldY <= found - GRASS_SURFACE_SCAN_DEPTH) {
+                        break outer;
+                    }
+                }
+            }
+        }
+        surface[col] = found;
+        grassSurface[col] = grassFound;
+        openWater[col] = water;
     }
 
     /**
@@ -609,20 +693,21 @@ public final class ChunkData {
      * raised run might contain a floating island, overhang or cave. The full
      * scan then decides which gaps are open to the exterior.
      */
-    private static boolean hasFloatingCandidate(BaseChunk[] sections, int minSectionY,
-                                                BlockClassifier classifier, int[] surface, int minY) {
+    private boolean hasFloatingCandidate() {
         final int scanDepth = 128;
         final int gapProbe = 8;
+        int minY = minSectionY * 16;
+        BlockTransparency currentPlaced = placed;
         for (int col = 0; col < 256; col++) {
             int x = col & 15;
             int z = col >>> 4;
-            int top = surface[col];
+            int top = surfaceY[col];
             if (top < minY) {
                 continue;
             }
             int airRun = 0;
             for (int y = top, depth = 0; y >= minY && depth < scanDepth; y--, depth++) {
-                if (isLandscape(sections, minSectionY, classifier, x, y, z)) {
+                if (isLandscapeAt(x, y, z, currentPlaced)) {
                     airRun = 0;
                 } else if (++airRun >= gapProbe) {
                     return true;
@@ -632,17 +717,18 @@ public final class ChunkData {
         return false;
     }
 
-    private static boolean isLandscape(BaseChunk[] sections, int minSectionY, BlockClassifier classifier,
-                                       int x, int y, int z) {
-        int idx = (y >> 4) - minSectionY;
-        if (idx < 0 || idx >= sections.length) {
+    private boolean isLandscapeAt(int lx, int worldY, int lz, BlockTransparency currentPlaced) {
+        int idx = (worldY >> 4) - minSectionY;
+        if (idx < 0 || idx >= sectionCount) {
             return false;
         }
         BaseChunk section = sections[idx];
         if (section == null || section.isEmpty()) {
             return false;
         }
-        return (classifier.flags(section.getBlockId(x, y & 15, z)) & BlockFlags.LANDSCAPE) != 0;
+        int flags = flagsAt(classifier, currentPlaced, chunkX << 4, chunkZ << 4,
+                lx, worldY, lz, section.getBlockId(lx & 15, worldY & 15, lz & 15));
+        return (flags & BlockFlags.LANDSCAPE) != 0;
     }
 
     /**
@@ -672,7 +758,7 @@ public final class ChunkData {
         int minY = minSectionY * 16;
         sectionLock.readLock().lock();
         try {
-            boolean candidate = hasFloatingCandidate(sections, minSectionY, classifier, surfaceY, minY);
+            boolean candidate = hasFloatingCandidate();
             hasFloatingCandidates = candidate;
             if (!candidate || world == null) {
                 boolean changed = hasFloatingIslands || hasFloatingPillars;
@@ -943,7 +1029,7 @@ public final class ChunkData {
         if (section == null || section.isEmpty()) {
             return false;
         }
-        return (classifier.flags(section.getBlockId(lx & 15, worldY & 15, lz & 15))
+        return (flagsAt(lx & 15, worldY, lz & 15, section.getBlockId(lx & 15, worldY & 15, lz & 15))
                 & BlockFlags.LANDSCAPE) != 0;
     }
 }

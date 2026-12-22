@@ -17,8 +17,10 @@ import dev.serverdev.vision.anticore.mask.LayerRegistry;
 import dev.serverdev.vision.anticore.packet.BlockPacketListener;
 import dev.serverdev.vision.anticore.packet.ChunkPacketListener;
 import dev.serverdev.vision.anticore.vision.VisibilityService;
+import dev.serverdev.vision.anticore.world.PlayerBuildStore;
 import dev.serverdev.vision.anticore.world.WorldCache;
 import dev.serverdev.vision.core.api.VisionService;
+import dev.serverdev.vision.core.world.BlockTransparency;
 import io.papermc.paper.plugin.lifecycle.event.types.LifecycleEvents;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.World;
@@ -26,6 +28,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.event.HandlerList;
 import org.bukkit.plugin.ServicePriority;
 import org.bukkit.plugin.java.JavaPlugin;
+import org.bukkit.scheduler.BukkitTask;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -48,6 +51,8 @@ public final class AntiCorePlugin extends JavaPlugin {
     private final List<PacketListenerCommon> packetListeners = new ArrayList<>();
     private SessionListener sessionListener;
     private ChunkPacketListener chunkListener;
+    private PlayerBuildStore playerBuilds;
+    private BukkitTask buildsSaveTask;
     private volatile boolean debug;
 
     @Override
@@ -83,7 +88,13 @@ public final class AntiCorePlugin extends JavaPlugin {
         debug = config.debug();
         entityInfo.configure(config.entityInfo().spoofVisible());
         clientVersion = PacketEvents.getAPI().getServerManager().getVersion().toClientVersion();
-        worlds = new WorldCache(clientVersion);
+        PluginConfig.Landscape landscape = config.landscape();
+        if (landscape.playerBuildsTransparent()) {
+            playerBuilds = new PlayerBuildStore(getLogger(), new File(getDataFolder(), "player-builds"));
+        }
+        PlayerBuildStore activeBuilds = playerBuilds;
+        worlds = new WorldCache(clientVersion, landscape.transparentBlocks(), landscape.opaqueBlocks(),
+                world -> activeBuilds == null ? BlockTransparency.Source.NONE : activeBuilds.sourceFor(world));
         visibility = new VisibilityService(this, worlds, layers, config);
         if (api == null) {
             api = new AntiCoreApiImpl(this, worlds, visibility, layers);
@@ -108,6 +119,15 @@ public final class AntiCorePlugin extends JavaPlugin {
                 getLogger().log(Level.SEVERE, "Visibility tick failed", ex);
             }
         }, 1L, 1L);
+        if (playerBuilds != null) {
+            buildsSaveTask = getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
+                try {
+                    playerBuilds.saveDirty();
+                } catch (RuntimeException ex) {
+                    getLogger().log(Level.WARNING, "Could not persist player builds", ex);
+                }
+            }, 600L, 600L);
+        }
         getLogger().info("AntiCore enabled (workers=" + config.workerThreads()
                 + ", reveal-radius=" + config.visibility().revealRadius()
                 + ", prediction-depth=" + config.visibility().prediction().depth()
@@ -120,6 +140,14 @@ public final class AntiCorePlugin extends JavaPlugin {
         if (tickTask != null) {
             tickTask.cancel();
             tickTask = null;
+        }
+        if (buildsSaveTask != null) {
+            buildsSaveTask.cancel();
+            buildsSaveTask = null;
+        }
+        if (playerBuilds != null) {
+            playerBuilds.close();
+            playerBuilds = null;
         }
         for (PacketListenerCommon listener : packetListeners) {
             PacketEvents.getAPI().getEventManager().unregisterListener(listener);
@@ -202,6 +230,10 @@ public final class AntiCorePlugin extends JavaPlugin {
 
     public ChunkPacketListener chunkListener() {
         return chunkListener;
+    }
+
+    public PlayerBuildStore playerBuilds() {
+        return playerBuilds;
     }
 
     public ClientVersion clientVersion() {

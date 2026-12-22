@@ -96,6 +96,18 @@ public final class SectionData {
      * patching masks in place.
      */
     public static SectionData build(int sectionIndex, BlockIdSource source, BlockClassifier classifier, int defaultFillStateId) {
+        return build(sectionIndex, source, classifier, defaultFillStateId,
+                BlockTransparency.NONE, 0, 0, 0);
+    }
+
+    /**
+     * Builds section masks with a position-aware transparency rule (for
+     * example player-built blocks). Coordinates passed to the rule are world
+     * coordinates.
+     */
+    public static SectionData build(int sectionIndex, BlockIdSource source, BlockClassifier classifier,
+                                    int defaultFillStateId, BlockTransparency transparency,
+                                    int originX, int baseY, int originZ) {
         long[] occluding = new long[64];
         long[] nonAir = new long[64];
         long[] liquid = new long[64];
@@ -110,6 +122,10 @@ public final class SectionData {
                     int i = index(x, y, z);
                     int id = source.blockId(x, y, z);
                     int flags = classifier.flags(id);
+                    if (transparency != BlockTransparency.NONE && (flags & BlockFlags.AIR) == 0
+                            && transparency.isTransparent(originX + x, baseY + y, originZ + z)) {
+                        flags = BlockClassifier.transparentFlags(flags);
+                    }
                     if ((flags & BlockFlags.OCCLUDING) != 0) {
                         occluding[i >>> 6] |= 1L << (i & 63);
                         hasOccluding = true;
@@ -152,10 +168,18 @@ public final class SectionData {
 
     public static SectionData buildFromBaseChunk(int sectionIndex, com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk chunk,
                                                  BlockClassifier classifier, int defaultFillStateId) {
+        return buildFromBaseChunk(sectionIndex, chunk, classifier, defaultFillStateId,
+                BlockTransparency.NONE, 0, 0, 0);
+    }
+
+    public static SectionData buildFromBaseChunk(int sectionIndex, com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk chunk,
+                                                 BlockClassifier classifier, int defaultFillStateId,
+                                                 BlockTransparency transparency, int originX, int baseY, int originZ) {
         if (chunk == null) {
             return empty(defaultFillStateId);
         }
-        return build(sectionIndex, chunk::getBlockId, classifier, defaultFillStateId);
+        return build(sectionIndex, chunk::getBlockId, classifier, defaultFillStateId,
+                transparency, originX, baseY, originZ);
     }
 
     private static void recordNatural(int id, int[] ids, int[] counts) {
