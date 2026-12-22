@@ -35,6 +35,9 @@ public final class ChunkData {
     private volatile int[] openGapTop = new int[256 * MAX_OPEN_GAPS];
     private volatile byte[] openGapCount = new byte[256];
     private volatile boolean hasFloatingIslands;
+    /** 1x1 landscape support columns touching an open gap (removed from the client view). */
+    private volatile long[] floatingPillarBits;
+    private volatile boolean hasFloatingPillars;
     private static final int MAX_OPEN_GAPS = 4;
     /** Minimum solid thickness above a gap for the mass to count as terrain, not a thin platform. */
     private static final int MIN_FLOATING_DEPTH = 3;
@@ -196,6 +199,21 @@ public final class ChunkData {
             }
         }
         return false;
+    }
+
+    /** True for a 1x1 landscape pillar exposed inside an open floating gap. */
+    public boolean isFloatingPillar(int localX, int worldY, int localZ) {
+        long[] bits = floatingPillarBits;
+        if (!hasFloatingPillars || bits == null) {
+            return false;
+        }
+        int si = (worldY >> 4) - minSectionY;
+        if (si < 0 || si >= sectionCount) {
+            return false;
+        }
+        int idx = (((localZ & 15) << 4) | (localX & 15)) | ((worldY & 15) << 8);
+        int word = si * 64 + (idx >>> 6);
+        return word < bits.length && (bits[word] & (1L << (idx & 63))) != 0L;
     }
 
     public int sectionIndexForY(int worldY) {
@@ -541,12 +559,14 @@ public final class ChunkData {
             boolean candidate = hasFloatingCandidate(sections, minSectionY, classifier, surfaceY, minY);
             hasFloatingCandidates = candidate;
             if (!candidate || world == null) {
-                boolean changed = hasFloatingIslands;
+                boolean changed = hasFloatingIslands || hasFloatingPillars;
                 if (changed) {
                     openGapBottom = new int[256 * MAX_OPEN_GAPS];
                     openGapTop = new int[256 * MAX_OPEN_GAPS];
                     openGapCount = new byte[256];
+                    floatingPillarBits = null;
                     hasFloatingIslands = false;
+                    hasFloatingPillars = false;
                     version++;
                 }
                 return changed;
@@ -554,6 +574,7 @@ public final class ChunkData {
             int[] bottoms = new int[256 * MAX_OPEN_GAPS];
             int[] tops = new int[256 * MAX_OPEN_GAPS];
             byte[] counts = new byte[256];
+            boolean[] topToFloor = new boolean[256];
             for (int col = 0; col < 256; col++) {
                 int x = col & 15;
                 int z = col >>> 4;
@@ -562,6 +583,7 @@ public final class ChunkData {
                     continue;
                 }
                 int found = 0;
+                boolean firstRun = true;
                 while (y >= minY) {
                     while (y >= minY && !isLandscapeRaw(x, y, z)) {
                         y--;
@@ -575,6 +597,10 @@ public final class ChunkData {
                     }
                     int runBottom = y + 1;
                     int thickness = runTop - runBottom + 1;
+                    if (firstRun) {
+                        topToFloor[col] = y < minY;
+                        firstRun = false;
+                    }
                     if (y < minY) {
                         break;
                     }
@@ -585,7 +611,7 @@ public final class ChunkData {
                     int gapFloor = y;
                     int gapHeight = gapHigh - gapFloor;
                     if (gapHeight >= MIN_GAP_HEIGHT && thickness >= MIN_FLOATING_DEPTH
-                            && found < MAX_OPEN_GAPS && isOpenGap(world, x, z, gapHigh)) {
+                            && found < MAX_OPEN_GAPS && isOpenGap(world, x, z, gapFloor, gapHigh)) {
                         int slot = col * MAX_OPEN_GAPS + found;
                         bottoms[slot] = gapFloor;
                         tops[slot] = runBottom;
@@ -601,7 +627,59 @@ public final class ChunkData {
                     break;
                 }
             }
-            boolean changed = newHas != hasFloatingIslands;
+            // Find 1x1 landscape pillars that rise from the floor through an
+            // otherwise open gap (a thin support left under a generated
+            // floating island). Only columns whose top run reaches the floor
+            // are considered, so hanging island tips are untouched.
+            long[] pillarBits = null;
+            boolean newHasPillars = false;
+            if (newHas) {
+                int words = sectionCount * 64;
+                for (int col = 0; col < 256; col++) {
+                    if (!topToFloor[col]) {
+                        continue;
+                    }
+                    int x = col & 15;
+                    int z = col >>> 4;
+                    if (x == 0 || x == 15 || z == 0 || z == 15) {
+                        continue;
+                    }
+                    int top = surfaceY[col];
+                    for (int y = top; y >= minY; y--) {
+                        if (!isLandscapeRaw(x, y, z)) {
+                            continue;
+                        }
+                        if (isLandscapeRaw(x - 1, y, z) || isLandscapeRaw(x + 1, y, z)
+                                || isLandscapeRaw(x, y, z - 1) || isLandscapeRaw(x, y, z + 1)) {
+                            continue;
+                        }
+                        int gapNeighbours = 0;
+                        if (hasOpenGap(counts, bottoms, tops, col - 1, y)) {
+                            gapNeighbours++;
+                        }
+                        if (hasOpenGap(counts, bottoms, tops, col + 1, y)) {
+                            gapNeighbours++;
+                        }
+                        if (hasOpenGap(counts, bottoms, tops, col - 16, y)) {
+                            gapNeighbours++;
+                        }
+                        if (hasOpenGap(counts, bottoms, tops, col + 16, y)) {
+                            gapNeighbours++;
+                        }
+                        if (gapNeighbours < 2) {
+                            continue;
+                        }
+                        if (pillarBits == null) {
+                            pillarBits = new long[words];
+                        }
+                        int si = (y >> 4) - minSectionY;
+                        int idx = (((z & 15) << 4) | x) | ((y & 15) << 8);
+                        pillarBits[(si << 6) + (idx >>> 6)] |= 1L << (idx & 63);
+                        newHasPillars = true;
+                    }
+                }
+            }
+            boolean changed = newHas != hasFloatingIslands || newHasPillars != hasFloatingPillars;
             if (!changed) {
                 int[] oldBottoms = openGapBottom;
                 int[] oldTops = openGapTop;
@@ -620,12 +698,22 @@ public final class ChunkData {
                         }
                     }
                 }
+                if (!changed) {
+                    long[] oldPillars = floatingPillarBits;
+                    if (newHasPillars) {
+                        changed = oldPillars == null || !java.util.Arrays.equals(oldPillars, pillarBits);
+                    } else {
+                        changed = oldPillars != null;
+                    }
+                }
             }
             if (changed) {
                 openGapBottom = bottoms;
                 openGapTop = tops;
                 openGapCount = counts;
+                floatingPillarBits = pillarBits;
                 hasFloatingIslands = newHas;
+                hasFloatingPillars = newHasPillars;
                 version++;
             }
             return changed;
@@ -634,8 +722,40 @@ public final class ChunkData {
         }
     }
 
-    /** True when at least two cardinal horizontal rays from the gap top reach open exterior air/water. */
-    private boolean isOpenGap(WorldData world, int localX, int localZ, int gapY) {
+    private static boolean hasOpenGap(byte[] counts, int[] bottoms, int[] tops, int col, int y) {
+        int count = counts[col] & 0xFF;
+        int base = col * MAX_OPEN_GAPS;
+        for (int i = 0; i < count && i < MAX_OPEN_GAPS; i++) {
+            if (y > bottoms[base + i] && y < tops[base + i]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * True when the gap is open to the exterior at some height inside it.
+     * Testing only the topmost gap cell missed natural arches/overhangs whose
+     * roof curves down to solid rock at the edge; the middle/lower part of the
+     * opening is still open to the sky. Enclosed cave gaps fail at every
+     * sampled height.
+     */
+    private boolean isOpenGap(WorldData world, int localX, int localZ, int gapFloor, int gapHigh) {
+        int low = gapFloor + 1;
+        if (low > gapHigh) {
+            return false;
+        }
+        int mid = low + ((gapHigh - low) >> 1);
+        if (isOpenAt(world, localX, localZ, gapHigh)) {
+            return true;
+        }
+        if (mid != gapHigh && isOpenAt(world, localX, localZ, mid)) {
+            return true;
+        }
+        return low != mid && low != gapHigh && isOpenAt(world, localX, localZ, low);
+    }
+
+    private boolean isOpenAt(WorldData world, int localX, int localZ, int gapY) {
         int open = 0;
         int startX = (chunkX << 4) + localX;
         int startZ = (chunkZ << 4) + localZ;

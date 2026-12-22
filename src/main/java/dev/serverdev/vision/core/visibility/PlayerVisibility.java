@@ -27,8 +27,32 @@ public final class PlayerVisibility {
     private volatile float yaw;
     private volatile float pitch;
 
+    /**
+     * Primitive structures built from a mask snapshot, normally on the compute
+     * worker so the main thread can publish without scanning boxed entries.
+     */
+    public record Prepared(Map<Long, long[]> masks, Long2ObjectMap<long[]> primitiveMasks,
+                           LongHashSet chunks) {
+    }
+
     public PlayerVisibility(UUID playerId) {
         this.playerId = playerId;
+    }
+
+    /** Builds the primitive mask map and chunk index in one pass. */
+    public static Prepared prepare(Map<Long, long[]> masks) {
+        Map<Long, long[]> stored = masks == null ? Collections.emptyMap() : masks;
+        if (stored.isEmpty()) {
+            return new Prepared(Collections.emptyMap(), new Long2ObjectMap<>(0), new LongHashSet(0));
+        }
+        Long2ObjectMap<long[]> primitive = new Long2ObjectMap<>(stored.size());
+        LongHashSet chunks = new LongHashSet(stored.size());
+        for (Map.Entry<Long, long[]> entry : stored.entrySet()) {
+            long key = entry.getKey();
+            primitive.put(key, entry.getValue());
+            chunks.add(chunkKey((int) (key >> 38), (int) ((key << 26) >> 38)));
+        }
+        return new Prepared(stored, primitive, chunks);
     }
 
     /**
@@ -39,10 +63,7 @@ public final class PlayerVisibility {
     public static PlayerVisibility view(UUID playerId, Map<Long, long[]> masks,
                                         double eyeX, double eyeY, double eyeZ) {
         PlayerVisibility view = new PlayerVisibility(playerId);
-        Map<Long, long[]> stored = masks == null ? Collections.emptyMap() : masks;
-        view.masks = stored;
-        view.primitiveMasks = primitiveOf(stored);
-        view.chunks = chunksOf(stored);
+        view.installPrepared(prepare(masks));
         view.eyeX = eyeX;
         view.eyeY = eyeY;
         view.eyeZ = eyeZ;
@@ -76,14 +97,8 @@ public final class PlayerVisibility {
     }
 
     public void publish(Map<Long, long[]> newMasks, double eyeX, double eyeY, double eyeZ, float yaw, float pitch) {
-        install(newMasks == null || newMasks.isEmpty() ? Collections.emptyMap() : Map.copyOf(newMasks));
-        this.eyeX = eyeX;
-        this.eyeY = eyeY;
-        this.eyeZ = eyeZ;
-        this.yaw = yaw;
-        this.pitch = pitch;
-        this.lastComputeNanos = System.nanoTime();
-        this.epoch++;
+        publishPrepared(prepare(newMasks == null || newMasks.isEmpty() ? Collections.emptyMap()
+                : Map.copyOf(newMasks)), eyeX, eyeY, eyeZ, yaw, pitch);
     }
 
     /**
@@ -93,7 +108,17 @@ public final class PlayerVisibility {
      */
     public void publishShared(Map<Long, long[]> sharedMasks, double eyeX, double eyeY, double eyeZ,
                               float yaw, float pitch) {
-        install(sharedMasks == null || sharedMasks.isEmpty() ? Collections.emptyMap() : sharedMasks);
+        publishPrepared(prepare(sharedMasks == null || sharedMasks.isEmpty() ? Collections.emptyMap()
+                : sharedMasks), eyeX, eyeY, eyeZ, yaw, pitch);
+    }
+
+    /**
+     * Publishes primitive structures built off-thread by {@link #prepare(Map)}.
+     * The mask map must be an immutable or no-longer-mutated snapshot.
+     */
+    public void publishPrepared(Prepared prepared, double eyeX, double eyeY, double eyeZ,
+                                float yaw, float pitch) {
+        installPrepared(prepared);
         this.eyeX = eyeX;
         this.eyeY = eyeY;
         this.eyeZ = eyeZ;
@@ -103,36 +128,10 @@ public final class PlayerVisibility {
         this.epoch++;
     }
 
-    private void install(Map<Long, long[]> stored) {
-        Long2ObjectMap<long[]> primitive = primitiveOf(stored);
-        LongHashSet chunkSet = chunksOf(stored);
-        this.masks = stored;
-        this.primitiveMasks = primitive;
-        this.chunks = chunkSet;
-    }
-
-    private static Long2ObjectMap<long[]> primitiveOf(Map<Long, long[]> masks) {
-        if (masks == null || masks.isEmpty()) {
-            return new Long2ObjectMap<>(0);
-        }
-        Long2ObjectMap<long[]> primitive = new Long2ObjectMap<>(masks.size());
-        for (Map.Entry<Long, long[]> entry : masks.entrySet()) {
-            primitive.put(entry.getKey(), entry.getValue());
-        }
-        return primitive;
-    }
-
-    private static LongHashSet chunksOf(Map<Long, long[]> masks) {
-        LongHashSet chunks = new LongHashSet(masks == null ? 0 : masks.size());
-        if (masks == null || masks.isEmpty()) {
-            return chunks;
-        }
-        for (Long key : masks.keySet()) {
-            int cx = (int) (key >> 38);
-            int cz = (int) ((key << 26) >> 38);
-            chunks.add(chunkKey(cx, cz));
-        }
-        return chunks;
+    private void installPrepared(Prepared prepared) {
+        this.masks = prepared.masks();
+        this.primitiveMasks = prepared.primitiveMasks();
+        this.chunks = prepared.chunks();
     }
 
     public Map<Long, long[]> masks() {

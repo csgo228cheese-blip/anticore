@@ -40,13 +40,16 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Landscape surface** - the surface of a column is its highest solid landscape block. Sky-exposed
   water, leaves, logs and other tree parts are skipped, so oceans and tree canopies never hide the
   ground below them.
-* **Floating islands and overhangs** - every gap under a raised landscape mass is tested for
-  exterior openness: horizontal rays from the top of the gap must reach at least two cardinal
-  directions of open sky/water above the surrounding terrain. Such a gap (a generated floating
-  island in the sky or a mountain overhang above ordinary ground, connected or detached) keeps its
-  air and water; an enclosed cave gap, an internal island cavity and a gap under a thin
-  one/two-block platform (flooded mineshaft planks/slabs) stay hidden. Landscape block edits mark
-  the chunk dirty and re-run the test once per tick; changed columns are refreshed automatically.
+* **Floating islands, arches and overhangs** - every gap under a raised landscape mass is tested
+  for exterior openness at the top, middle and bottom of the gap: horizontal rays must reach at
+  least two cardinal directions of open sky/water above the surrounding terrain. A generated
+  island, natural arch or mountain overhang above ordinary ground (connected or detached) keeps
+  its air and water; an enclosed cave gap, an internal island cavity and a gap under a thin
+  one/two-block platform (flooded mineshaft planks/slabs) stay hidden. 1x1 landscape pillars
+  rising through an otherwise open gap to a floating island are replaced with the surrounding gap
+  medium. Landscape block edits mark the chunk dirty and re-run the test once per tick; unloaded
+  chunks are not re-classified synchronously (their neighbours keep valid gaps and reload
+  re-classifies around the returning chunk), so mass chunk unloads stay cheap.
 * **Liquid visibility** - water and lava are see-through for line-of-sight, but only cells
   actually visible from the eye (plus the normal one-cell skirt) are revealed. There is no
   connected-liquid-body flood and corner prediction never spreads through liquid, so entering a
@@ -70,9 +73,10 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Hot-path data structures** - the world chunk table is a striped primitive `long -> ChunkData`
   map with mixed hashing and lock-free reads (no `Long` boxing or tree-bin collisions), and
   `isChunkLoaded` reuses the per-thread chunk lookup. `PlayerVisibility` stores primitive mask maps
-  and a primitive chunk set; resend scheduling caches an O(1) view snapshot per visibility epoch
-  and drains pending chunks without per-tick map copies or sorting. `LongHashSet` uses single-pass,
-  tombstone-aware probing.
+  and a primitive chunk set, built on the compute worker via `PlayerVisibility.prepare`; resend
+  scheduling caches an O(1) view snapshot per visibility epoch, drains pending chunks without
+  per-tick map copies or sorting and tracks sent chunks in a primitive `Long2LongMap`.
+  `LongHashSet` uses single-pass, tombstone-aware probing.
 * **Async compute** - line-of-sight evaluation runs on a bounded worker pool. The main thread only
   snapshots positions, publishes finished snapshots and diffs the sections that actually changed.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
@@ -109,7 +113,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.9.jar`.
+The plugin is written to `target/AntiCore-1.8.0.jar`.
 
 ```bash
 mvn test
@@ -118,12 +122,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.9.jar` in `plugins/`.
+2. Put `AntiCore-1.8.0.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.9`).
+`com.github.csgo228cheese-blip:anticore:1.8.0`).
 
 ## Configuration
 

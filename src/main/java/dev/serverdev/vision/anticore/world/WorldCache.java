@@ -220,8 +220,12 @@ public final class WorldCache {
     public void removeChunk(World world, int chunkX, int chunkZ) {
         WorldData data = worlds.get(world.getUID());
         if (data != null) {
+            // Do NOT reclassify the 3x3 neighbourhood here. The open-gap rays
+            // skip missing chunks and the remaining chunks' cached gaps are
+            // still valid; when the chunk returns, putChunk reclassifies its
+            // neighbourhood. Recomputing every neighbour on unload was the
+            // largest main-thread hotspot during mass chunk unloads.
             data.removeChunk(chunkX, chunkZ);
-            enqueueChanged(world, data.reclassifyFloatingAround(chunkX, chunkZ), null);
         }
         Map<Long, CachedColumn> worldColumns = columns.get(world.getUID());
         if (worldColumns != null) {

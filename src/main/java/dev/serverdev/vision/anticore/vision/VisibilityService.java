@@ -17,6 +17,7 @@ import dev.serverdev.vision.anticore.world.WorldCache;
 import dev.serverdev.vision.core.block.BlockFlags;
 import dev.serverdev.vision.core.prediction.MovementLookAhead;
 import dev.serverdev.vision.core.prediction.PredictionSettings;
+import dev.serverdev.vision.core.util.Long2LongMap;
 import dev.serverdev.vision.core.util.LongHashSet;
 import dev.serverdev.vision.core.visibility.PlayerVisibility;
 import dev.serverdev.vision.core.visibility.SharedVisibilityCache;
@@ -89,7 +90,7 @@ public final class VisibilityService {
         PlayerVisibility cachedTargetView;
         long cachedTargetEpoch = Long.MIN_VALUE;
         long lastComputeTick = Long.MIN_VALUE / 2;
-        final Map<Long, Long> sentChunks = new ConcurrentHashMap<>();
+        final Long2LongMap sentChunks = new Long2LongMap(32);
         double eyeX;
         double eyeY;
         double eyeZ;
@@ -128,6 +129,7 @@ public final class VisibilityService {
     }
 
     private record Computed(UUID playerId, long generation, Map<Long, long[]> masks,
+                            PlayerVisibility.Prepared prepared,
                             long[] changedSections, boolean passComplete,
                             double eyeX, double eyeY, double eyeZ, float yaw, float pitch,
                             long nanos, boolean incomplete, Throwable error, boolean fromCache,
@@ -638,7 +640,8 @@ public final class VisibilityService {
                     computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ,
                             yaw, pitch, velX, velY, velZ, workerDeadline);
                 } catch (Throwable error) {
-                    computed = new Computed(playerId, generation, Map.of(), new long[0], false,
+                    computed = new Computed(playerId, generation, Map.of(),
+                            PlayerVisibility.prepare(Map.of()), new long[0], false,
                             eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error, false, false, false);
                 }
                 completed.add(computed);
@@ -665,7 +668,8 @@ public final class VisibilityService {
             // chunk sends mark the runtime dirty) is a no-op.
             runtime.fullDiff = true;
         }
-        Computed computed = new Computed(player.getUniqueId(), runtime.generation, snapshot.masks(), new long[0],
+        Computed computed = new Computed(player.getUniqueId(), runtime.generation, snapshot.masks(),
+                PlayerVisibility.prepare(snapshot.masks()), new long[0],
                 true, eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, null, true, true, true);
         publish(computed);
     }
@@ -719,7 +723,8 @@ public final class VisibilityService {
                 cacheReady = data.visibilityVersion() == terrainVersion;
             }
         }
-        return new Computed(playerId, generation, masks, result.changedSections(),
+        return new Computed(playerId, generation, masks, PlayerVisibility.prepare(masks),
+                result.changedSections(),
                 result.passComplete(), eyeX, eyeY, eyeZ, yaw, pitch, System.nanoTime() - start,
                 result.incomplete(), null, false, result.cacheable(), cacheReady);
     }
@@ -845,12 +850,13 @@ public final class VisibilityService {
         double previousEyeX = runtime.previousEyeX;
         double previousEyeY = runtime.previousEyeY;
         double previousEyeZ = runtime.previousEyeZ;
-        if (computed.fromCache()) {
-            visibility.publishShared(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
-                    computed.yaw(), computed.pitch());
-        } else {
-            visibility.publish(merged, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
-                    computed.yaw(), computed.pitch());
+        PlayerVisibility.Prepared prepared = computed.prepared();
+        if (prepared == null) {
+            prepared = PlayerVisibility.prepare(merged);
+        }
+        visibility.publishPrepared(prepared, computed.eyeX(), computed.eyeY(), computed.eyeZ(),
+                computed.yaw(), computed.pitch());
+        if (!computed.fromCache()) {
             computeCount.increment();
             totalComputeNanos.add(computed.nanos());
         }
@@ -996,8 +1002,8 @@ public final class VisibilityService {
                 }
                 Map.Entry<Long, PendingBase> entry = iterator.next();
                 long key = entry.getKey();
-                Long sentAt = runtime.sentChunks.get(key);
-                if (sentAt == null || now - sentAt < 20_000_000L) {
+                long sentAt = runtime.sentChunks.get(key);
+                if (sentAt == Long.MIN_VALUE || now - sentAt < 20_000_000L) {
                     // The initial column has not been written yet (or was
                     // written a moment ago). Wait; otherwise an update could
                     // arrive before the packet it is meant to correct.

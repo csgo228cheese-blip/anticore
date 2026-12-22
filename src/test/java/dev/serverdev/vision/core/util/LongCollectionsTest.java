@@ -60,6 +60,26 @@ class LongCollectionsTest {
     }
 
     @Test
+    void long2LongMapHandlesUpdatesRemovalsAndMissingSentinel() {
+        Long2LongMap map = new Long2LongMap(2);
+        assertEquals(Long.MIN_VALUE, map.get(7L));
+        for (long i = 0; i < 500; i++) {
+            map.put(i * 31L, i);
+        }
+        for (long i = 0; i < 500; i++) {
+            assertEquals(i, map.get(i * 31L));
+        }
+        map.put(31L, 999L);
+        assertEquals(999L, map.get(31L));
+        assertEquals(999L, map.remove(31L));
+        assertEquals(Long.MIN_VALUE, map.get(31L));
+        assertEquals(499, map.size());
+        map.clear();
+        assertEquals(0, map.size());
+        assertEquals(Long.MIN_VALUE, map.get(0L));
+    }
+
+    @Test
     void stripedMapKeepsCollidingLongHashesDistinct() {
         StripedLong2ObjectMap<String> map = new StripedLong2ObjectMap<>();
         // All these chunk keys have Long.hashCode() == 0; a plain Long-keyed

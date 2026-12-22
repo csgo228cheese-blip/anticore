@@ -76,14 +76,14 @@ public final class ChunkMasker {
                 int fill = settings.fillStateId() > 0 ? settings.fillStateId()
                         : (sectionData != null && sectionData.fillStateId() > 0 ? sectionData.fillStateId()
                         : data.defaultFillStateId());
-                if (fullyBelow && visible == null && !data.hasFloatingIslands()) {
+                if (fullyBelow && visible == null && !data.hasFloatingIslands() && !settings.hasExempt()) {
                     result[i] = hiddenSection(source[i], data, sectionData, fill, baseY, version);
                     continue;
                 }
-                result[i] = mixedSection(source[i], data, sectionData, visible, fill, layers, baseY, version);
+                result[i] = mixedSection(source[i], data, sectionData, visible, settings, baseY, version);
             }
             TileEntity[] tiles = settings.hideTileEntities()
-                    ? filterTileEntities(column.getTileEntities(), data, visibility, layers)
+                    ? filterTileEntities(column.getTileEntities(), data, visibility, layers, settings)
                     : column.getTileEntities();
             return rebuild(column, result, tiles);
         } finally {
@@ -92,16 +92,52 @@ public final class ChunkMasker {
     }
 
     private static BaseChunk mixedSection(BaseChunk source, ChunkData data, SectionData sectionData,
-                                          long[] visible, int fill, int layers, int baseY, ClientVersion version) {
+                                          long[] visible, MaskSettings settings, int baseY, ClientVersion version) {
         BaseChunk copy = copyCompact(source, version);
         int nonAir = 0;
+        int layers = settings.surfaceLayers();
+        int fill = settings.fillStateId() > 0 ? settings.fillStateId()
+                : (sectionData != null && sectionData.fillStateId() > 0 ? sectionData.fillStateId()
+                : data.defaultFillStateId());
         for (int y = 0; y < 16; y++) {
             int worldY = baseY + y;
             for (int z = 0; z < 16; z++) {
+                int worldZ = (data.chunkZ() << 4) + z;
                 for (int x = 0; x < 16; x++) {
                     int surface = data.surfaceY(x, z);
                     boolean protectedBlock = worldY > surface - layers;
                     boolean floatingGap = data.isFloatingGap(x, worldY, z);
+                    boolean exempt = settings.hasExempt()
+                            && settings.isExempt((data.chunkX() << 4) + x, worldY, worldZ);
+                    if (exempt) {
+                        int id = source == null ? 0 : source.getBlockId(x, y, z);
+                        if (id != 0) {
+                            nonAir++;
+                        }
+                        continue;
+                    }
+                    if (!protectedBlock && data.isFloatingPillar(x, worldY, z)) {
+                        // A 1x1 terrain pillar standing inside an open gap under
+                        // a floating island is not a natural island surface:
+                        // replace it with the surrounding gap medium (air or
+                        // water) so no thin column remains connecting it to the
+                        // ground.
+                        int medium = 0;
+                        if (x > 0 && data.isFloatingGap(x - 1, worldY, z)) {
+                            medium = source == null ? 0 : source.getBlockId(x - 1, y, z);
+                        } else if (x < 15 && data.isFloatingGap(x + 1, worldY, z)) {
+                            medium = source == null ? 0 : source.getBlockId(x + 1, y, z);
+                        } else if (z > 0 && data.isFloatingGap(x, worldY, z - 1)) {
+                            medium = source == null ? 0 : source.getBlockId(x, y, z - 1);
+                        } else if (z < 15 && data.isFloatingGap(x, worldY, z + 1)) {
+                            medium = source == null ? 0 : source.getBlockId(x, y, z + 1);
+                        }
+                        copy.set(x, y, z, medium);
+                        if (medium != 0) {
+                            nonAir++;
+                        }
+                        continue;
+                    }
                     int idx = SectionData.index(x, y, z);
                     boolean visibleBlock = false;
                     if (!protectedBlock && !floatingGap && visible != null) {
@@ -279,7 +315,8 @@ public final class ChunkMasker {
     }
 
     private static TileEntity[] filterTileEntities(TileEntity[] tiles, ChunkData data,
-                                                   PlayerVisibility visibility, int layers) {
+                                                   PlayerVisibility visibility, int layers,
+                                                   MaskSettings settings) {
         if (tiles == null || tiles.length == 0) {
             return tiles == null ? new TileEntity[0] : tiles;
         }
@@ -290,7 +327,7 @@ public final class ChunkMasker {
             int z = tile.getZ();
             boolean protectedBlock = data.isProtected(x, y, z, layers);
             boolean visibleBlock = visibility != null && visibility.isVisible(x, y, z);
-            if (protectedBlock || visibleBlock) {
+            if (protectedBlock || visibleBlock || settings.isExempt(x, y, z)) {
                 kept.add(tile);
             }
         }
@@ -393,7 +430,7 @@ public final class ChunkMasker {
             return base;
         }
         TileEntity[] tiles = settings.hideTileEntities()
-                ? filterTileEntities(original.getTileEntities(), data, visibility, layers)
+                ? filterTileEntities(original.getTileEntities(), data, visibility, layers, settings)
                 : original.getTileEntities();
         return rebuild(base, result, tiles);
     }
