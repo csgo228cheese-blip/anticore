@@ -121,7 +121,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.9.0.jar`.
+The plugin is written to `target/AntiCore-1.9.1.jar`.
 
 ```bash
 mvn test
@@ -130,12 +130,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.9.0.jar` in `plugins/`.
+2. Put `AntiCore-1.9.1.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.9.0`).
+`com.github.csgo228cheese-blip:anticore:1.9.1`).
 
 ## Configuration
 
@@ -215,6 +215,13 @@ rewrite helpers for the server thread. `EntityInfoMode` is `PASS`, `SPOOF`, `STR
 own cell are tested, while only a hit at the exact sample endpoint is ignored. Callers can pass
 `includeEndCell = false` to restore the legacy target-cell exclusion; AntiESP reads
 `AntiCoreApi.strictRaycast()` (config `raycast.strict`) for entity line-of-sight and F5 camera clipping.
+
+`LineOfSightTester.anySampleClear` tests whether any part of a target box is visible from an eye or
+camera point. It tries the centre ray first (one ray for a normally visible target), then samples the
+target's projected silhouette with an edge-first stratified grid (`DEFAULT_SAMPLES = 81`; the overload
+accepts a sample count up to 1024). Near-plane/overlapping boxes fall back to a dense volume grid.
+This catches targets visible only through a narrow passage, doorway or slit; the older fixed 9-point
+sample set could hide them.
 
 A mask layer receives the real column, its cached `ChunkData` and the player's current visibility
 snapshot, and returns a possibly replaced column/light:

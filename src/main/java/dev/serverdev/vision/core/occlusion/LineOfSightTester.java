@@ -5,26 +5,33 @@ package dev.serverdev.vision.core.occlusion;
  * Pure geometry, no Bukkit dependency, allocation-free.
  */
 public final class LineOfSightTester {
+    /** Default number of rays sampled across the target's projected hitbox silhouette. */
+    public static final int DEFAULT_SAMPLES = 81;
+    private static final int MIN_SAMPLES = 9;
+    private static final int MAX_SAMPLES = 1024;
+
     private LineOfSightTester() {
     }
 
     /**
-     * Tests sample points of the target bounding box from the eye with strict endpoint handling.
+     * Tests whether any part of the target box is visible from the eye.
      *
-     * <p>Sample order is chosen so that a fully visible target costs a single ray: centre at mid height,
-     * then centre at head and feet, then tangent offsets (left/right silhouette of the hitbox as seen
-     * from the eye) at mid, head and feet. Tall boxes (height &gt; 3) get two extra centre levels and
-     * tangent points so that a partly visible giant entity is revealed.
+     * <p>The centre ray is always tried first (one ray for a fully visible target). If it is
+     * blocked, the target's projected silhouette is sampled with a stratified grid of
+     * {@link #DEFAULT_SAMPLES} rays: edge columns/rows first, then inward. This catches targets
+     * visible only through a narrow passage, doorway or slit instead of the old fixed 9-point
+     * sample set that missed narrow openings. Rays that miss the box are skipped, and rays are
+     * cast only to points inside the box on the side facing the eye.</p>
      *
-     * @return the ray count needed to find the first clear sample (positive, 1..18), or minus the number
-     *         of rays tested when every sample is occluded (negative). The magnitude lets the engine
-     *         enforce its per-tick ray budget without allocating a counter object.
+     * @return the ray count needed to find the first clear sample (positive), or minus the number
+     *         of rays tested when every sample is occluded (negative)
      */
     public static int anySampleClear(OcclusionSource source,
                                      double ex, double ey, double ez,
                                      double minX, double minY, double minZ,
                                      double maxX, double maxY, double maxZ) {
-        return anySampleClear(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ, true);
+        return anySampleClear(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ,
+                true, DEFAULT_SAMPLES);
     }
 
     public static int anySampleClear(OcclusionSource source,
@@ -32,77 +39,225 @@ public final class LineOfSightTester {
                                      double minX, double minY, double minZ,
                                      double maxX, double maxY, double maxZ,
                                      boolean includeEndCell) {
+        return anySampleClear(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ,
+                includeEndCell, DEFAULT_SAMPLES);
+    }
+
+    /**
+     * @param samples number of rays to distribute over the projected hitbox silhouette
+     *                (clamped to 9..1024); higher values catch narrower visible slivers
+     */
+    public static int anySampleClear(OcclusionSource source,
+                                     double ex, double ey, double ez,
+                                     double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ,
+                                     boolean includeEndCell, int samples) {
         double h = maxY - minY;
         double w = maxX - minX;
+        double d = maxZ - minZ;
+        if (h < 0.0) h = 0.0;
+        if (w < 0.0) w = 0.0;
+        if (d < 0.0) d = 0.0;
+
         double cx = (minX + maxX) * 0.5;
         double cz = (minZ + maxZ) * 0.5;
-        if (h < 0.0) h = 0.0;
-
-        int rays = 0;
         double midY = minY + h * 0.5;
-        // Primary ray: mid height, centre.
-        rays++;
+
+        // Fast path: one ray to the hitbox centre. Most visible targets stop here.
+        int rays = 1;
         if (clear(source, ex, ey, ez, cx, midY, cz, includeEndCell)) {
             return rays;
         }
-
-        double topY = maxY - Math.min(0.15, h * 0.12);
-        double lowY = minY + Math.min(0.15, h * 0.12);
-
-        rays++;
-        if (clear(source, ex, ey, ez, cx, topY, cz, includeEndCell)) {
+        // The eye shares the target box (point-blank overlap): the target is visible.
+        if (ex >= minX && ex <= maxX && ey >= minY && ey <= maxY && ez >= minZ && ez <= maxZ) {
             return rays;
         }
-        if (h > 0.3) {
-            rays++;
-            if (clear(source, ex, ey, ez, cx, lowY, cz, includeEndCell)) {
-                return rays;
+
+        double vx = cx - ex;
+        double vy = midY - ey;
+        double vz = cz - ez;
+        double vlen = Math.sqrt(vx * vx + vy * vy + vz * vz);
+        if (vlen < 1e-9) {
+            return rays;
+        }
+        double dx = vx / vlen;
+        double dy = vy / vlen;
+        double dz = vz / vlen;
+
+        // Camera basis: right = normalize(view x up), up2 = right x view.
+        double refX = 0.0, refY = 1.0, refZ = 0.0;
+        if (Math.abs(dy) > 0.99) {
+            refX = 1.0;
+            refY = 0.0;
+        }
+        double rx = dy * refZ - dz * refY;
+        double ry = dz * refX - dx * refZ;
+        double rz = dx * refY - dy * refX;
+        double rlen = Math.sqrt(rx * rx + ry * ry + rz * rz);
+        if (rlen < 1e-9) {
+            return volumeSamples(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ,
+                    includeEndCell, samples);
+        }
+        rx /= rlen;
+        ry /= rlen;
+        rz /= rlen;
+        double ux = ry * dz - rz * dy;
+        double uy = rz * dx - rx * dz;
+        double uz = rx * dy - ry * dx;
+
+        // Project the 8 corners into tangent coordinates at unit depth.
+        double minA = Double.POSITIVE_INFINITY, maxA = Double.NEGATIVE_INFINITY;
+        double minB = Double.POSITIVE_INFINITY, maxB = Double.NEGATIVE_INFINITY;
+        for (int corner = 0; corner < 8; corner++) {
+            double px = (corner & 1) == 0 ? minX : maxX;
+            double py = (corner & 2) == 0 ? minY : maxY;
+            double pz = (corner & 4) == 0 ? minZ : maxZ;
+            double ox = px - ex;
+            double oy = py - ey;
+            double oz = pz - ez;
+            double den = ox * dx + oy * dy + oz * dz;
+            if (den <= 1e-6) {
+                // A corner is behind or on the eye plane (very close target): sample the box volume.
+                return volumeSamples(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ,
+                        includeEndCell, samples);
             }
+            double a = (ox * rx + oy * ry + oz * rz) / den;
+            double b = (ox * ux + oy * uy + oz * uz) / den;
+            if (a < minA) minA = a;
+            if (a > maxA) maxA = a;
+            if (b < minB) minB = b;
+            if (b > maxB) maxB = b;
+        }
+        double widthA = maxA - minA;
+        double heightB = maxB - minB;
+        if (!(widthA > 1e-9) || !(heightB > 1e-9)) {
+            return volumeSamples(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ,
+                    includeEndCell, samples);
         }
 
-        // Tangent (silhouette) offsets perpendicular to the horizontal view direction.
-        double dirX = cx - ex;
-        double dirZ = cz - ez;
-        double horizSq = dirX * dirX + dirZ * dirZ;
-        if (horizSq > 1e-6 && w > 0.05) {
-            double inv = 1.0 / Math.sqrt(horizSq);
-            double ux = dirX * inv;
-            double uz = dirZ * inv;
-            double px = -uz;
-            double pz = ux;
-            double r = w * 0.35;
-            double ox = px * r;
-            double oz = pz * r;
+        int total = Math.max(MIN_SAMPLES, Math.min(MAX_SAMPLES, samples));
+        double aspect = widthA / heightB;
+        int cols = (int) Math.round(Math.sqrt(total * aspect));
+        int minCols = Math.min(9, Math.max(3, total / 9));
+        cols = Math.max(minCols, Math.min(32, cols));
+        int rows = Math.max(3, Math.min(64, (int) Math.ceil(total / (double) cols)));
 
-            rays++;
-            if (clear(source, ex, ey, ez, cx + ox, midY, cz + oz, includeEndCell)) return rays;
-            rays++;
-            if (clear(source, ex, ey, ez, cx - ox, midY, cz - oz, includeEndCell)) return rays;
-            rays++;
-            if (clear(source, ex, ey, ez, cx + ox, topY, cz + oz, includeEndCell)) return rays;
-            rays++;
-            if (clear(source, ex, ey, ez, cx - ox, topY, cz - oz, includeEndCell)) return rays;
-            if (h > 0.3) {
+        // Edge-first ordering: narrow passages expose slivers near the hitbox edges, so those
+        // samples are tried before the interior. All samples are still tried when fully blocked.
+        for (int rowOrder = 0; rowOrder < rows; rowOrder++) {
+            int row = edgeFirst(rowOrder, rows);
+            double b = gridFraction(row, rows);
+            double by = minB + heightB * b;
+            for (int colOrder = 0; colOrder < cols; colOrder++) {
+                int col = edgeFirst(colOrder, cols);
+                double a = gridFraction(col, cols);
+                double ax = minA + widthA * a;
+                double dirX = dx + rx * ax + ux * by;
+                double dirY = dy + ry * ax + uy * by;
+                double dirZ = dz + rz * ax + uz * by;
+
+                double tMin = 0.0;
+                double tMax = Double.POSITIVE_INFINITY;
+                if (Math.abs(dirX) < 1e-12) {
+                    if (ex < minX || ex > maxX) continue;
+                } else {
+                    double inv = 1.0 / dirX;
+                    double t1 = (minX - ex) * inv;
+                    double t2 = (maxX - ex) * inv;
+                    if (t1 > t2) {
+                        double swap = t1;
+                        t1 = t2;
+                        t2 = swap;
+                    }
+                    if (t1 > tMin) tMin = t1;
+                    if (t2 < tMax) tMax = t2;
+                    if (tMin > tMax) continue;
+                }
+                if (Math.abs(dirY) < 1e-12) {
+                    if (ey < minY || ey > maxY) continue;
+                } else {
+                    double inv = 1.0 / dirY;
+                    double t1 = (minY - ey) * inv;
+                    double t2 = (maxY - ey) * inv;
+                    if (t1 > t2) {
+                        double swap = t1;
+                        t1 = t2;
+                        t2 = swap;
+                    }
+                    if (t1 > tMin) tMin = t1;
+                    if (t2 < tMax) tMax = t2;
+                    if (tMin > tMax) continue;
+                }
+                if (Math.abs(dirZ) < 1e-12) {
+                    if (ez < minZ || ez > maxZ) continue;
+                } else {
+                    double inv = 1.0 / dirZ;
+                    double t1 = (minZ - ez) * inv;
+                    double t2 = (maxZ - ez) * inv;
+                    if (t1 > t2) {
+                        double swap = t1;
+                        t1 = t2;
+                        t2 = swap;
+                    }
+                    if (t1 > tMin) tMin = t1;
+                    if (t2 < tMax) tMax = t2;
+                    if (tMin > tMax) continue;
+                }
+                if (tMax <= 0.0) {
+                    continue;
+                }
+                // Land just inside the box so strict end-cell handling sees the target, not
+                // a neighbouring wall cell at the entry face.
+                double t = tMin + Math.max(1e-5, (tMax - tMin) * 0.02);
                 rays++;
-                if (clear(source, ex, ey, ez, cx + ox, lowY, cz + oz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx - ox, lowY, cz - oz, includeEndCell)) return rays;
+                if (clear(source, ex, ey, ez, ex + dirX * t, ey + dirY * t, ez + dirZ * t, includeEndCell)) {
+                    return rays;
+                }
             }
-            if (h > 3.0) {
-                double q1 = minY + h * 0.25;
-                double q3 = minY + h * 0.75;
-                rays++;
-                if (clear(source, ex, ey, ez, cx, q1, cz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx, q3, cz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx + ox, q1, cz + oz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx - ox, q1, cz - oz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx + ox, q3, cz + oz, includeEndCell)) return rays;
-                rays++;
-                if (clear(source, ex, ey, ez, cx - ox, q3, cz - oz, includeEndCell)) return rays;
+        }
+        return -rays;
+    }
+
+    private static int edgeFirst(int order, int count) {
+        if (count <= 1) {
+            return 0;
+        }
+        if ((order & 1) == 0) {
+            return count - 1 - (order >> 1);
+        }
+        return order >> 1;
+    }
+
+    private static double gridFraction(int index, int count) {
+        if (count <= 1) {
+            return 0.5;
+        }
+        return 0.01 + 0.98 * index / (count - 1);
+    }
+
+    /**
+     * Fallback for degenerate projections (eye on the box plane or inside the eye-side slab):
+     * a dense grid over the box interior instead of the old sparse 9-point set.
+     */
+    private static int volumeSamples(OcclusionSource source,
+                                     double ex, double ey, double ez,
+                                     double minX, double minY, double minZ,
+                                     double maxX, double maxY, double maxZ,
+                                     boolean includeEndCell, int samples) {
+        int n = (int) Math.round(Math.cbrt(Math.max(8, samples)));
+        n = Math.max(3, Math.min(10, n));
+        int rays = 0;
+        for (int ix = 0; ix < n; ix++) {
+            double x = minX + (maxX - minX) * (ix + 0.5) / n;
+            for (int iy = 0; iy < n; iy++) {
+                double y = minY + (maxY - minY) * (iy + 0.5) / n;
+                for (int iz = 0; iz < n; iz++) {
+                    double z = minZ + (maxZ - minZ) * (iz + 0.5) / n;
+                    rays++;
+                    if (clear(source, ex, ey, ez, x, y, z, includeEndCell)) {
+                        return rays;
+                    }
+                }
             }
         }
         return -rays;
