@@ -1,5 +1,8 @@
 package dev.serverdev.vision.core.visibility;
 
+import dev.serverdev.vision.core.util.Long2ObjectMap;
+import dev.serverdev.vision.core.util.LongHashSet;
+
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
@@ -14,7 +17,8 @@ import java.util.UUID;
 public final class PlayerVisibility {
     private final UUID playerId;
     private volatile Map<Long, long[]> masks = Collections.emptyMap();
-    private volatile java.util.Set<Long> chunks = Collections.emptySet();
+    private volatile Long2ObjectMap<long[]> primitiveMasks = new Long2ObjectMap<>(0);
+    private volatile LongHashSet chunks = new LongHashSet(0);
     private volatile long epoch;
     private volatile long lastComputeNanos;
     private volatile double eyeX;
@@ -35,19 +39,29 @@ public final class PlayerVisibility {
     public static PlayerVisibility view(UUID playerId, Map<Long, long[]> masks,
                                         double eyeX, double eyeY, double eyeZ) {
         PlayerVisibility view = new PlayerVisibility(playerId);
-        view.masks = masks == null ? Collections.emptyMap() : masks;
-        if (!view.masks.isEmpty()) {
-            java.util.Set<Long> set = new java.util.HashSet<>();
-            for (Long key : view.masks.keySet()) {
-                int cx = (int) (key >> 38);
-                int cz = (int) ((key << 26) >> 38);
-                set.add(chunkKey(cx, cz));
-            }
-            view.chunks = java.util.Set.copyOf(set);
-        }
+        Map<Long, long[]> stored = masks == null ? Collections.emptyMap() : masks;
+        view.masks = stored;
+        view.primitiveMasks = primitiveOf(stored);
+        view.chunks = chunksOf(stored);
         view.eyeX = eyeX;
         view.eyeY = eyeY;
         view.eyeZ = eyeZ;
+        return view;
+    }
+
+    /**
+     * O(1) immutable snapshot of an already published visibility. The mask
+     * snapshot and chunk set are shared, never mutated, so a resend worker can
+     * capture the exact state queued on the main thread without copying.
+     */
+    public static PlayerVisibility viewFrom(PlayerVisibility source) {
+        PlayerVisibility view = new PlayerVisibility(source.playerId);
+        view.masks = source.masks;
+        view.primitiveMasks = source.primitiveMasks;
+        view.chunks = source.chunks;
+        view.eyeX = source.eyeX;
+        view.eyeY = source.eyeY;
+        view.eyeZ = source.eyeZ;
         return view;
     }
 
@@ -62,8 +76,7 @@ public final class PlayerVisibility {
     }
 
     public void publish(Map<Long, long[]> newMasks, double eyeX, double eyeY, double eyeZ, float yaw, float pitch) {
-        this.masks = newMasks == null || newMasks.isEmpty() ? Collections.emptyMap() : Map.copyOf(newMasks);
-        this.chunks = chunksOf(this.masks);
+        install(newMasks == null || newMasks.isEmpty() ? Collections.emptyMap() : Map.copyOf(newMasks));
         this.eyeX = eyeX;
         this.eyeY = eyeY;
         this.eyeZ = eyeZ;
@@ -80,8 +93,7 @@ public final class PlayerVisibility {
      */
     public void publishShared(Map<Long, long[]> sharedMasks, double eyeX, double eyeY, double eyeZ,
                               float yaw, float pitch) {
-        this.masks = sharedMasks == null || sharedMasks.isEmpty() ? Collections.emptyMap() : sharedMasks;
-        this.chunks = chunksOf(this.masks);
+        install(sharedMasks == null || sharedMasks.isEmpty() ? Collections.emptyMap() : sharedMasks);
         this.eyeX = eyeX;
         this.eyeY = eyeY;
         this.eyeZ = eyeZ;
@@ -91,17 +103,36 @@ public final class PlayerVisibility {
         this.epoch++;
     }
 
-    private static java.util.Set<Long> chunksOf(Map<Long, long[]> masks) {
-        if (masks.isEmpty()) {
-            return Collections.emptySet();
+    private void install(Map<Long, long[]> stored) {
+        Long2ObjectMap<long[]> primitive = primitiveOf(stored);
+        LongHashSet chunkSet = chunksOf(stored);
+        this.masks = stored;
+        this.primitiveMasks = primitive;
+        this.chunks = chunkSet;
+    }
+
+    private static Long2ObjectMap<long[]> primitiveOf(Map<Long, long[]> masks) {
+        if (masks == null || masks.isEmpty()) {
+            return new Long2ObjectMap<>(0);
         }
-        java.util.Set<Long> set = new java.util.HashSet<>();
+        Long2ObjectMap<long[]> primitive = new Long2ObjectMap<>(masks.size());
+        for (Map.Entry<Long, long[]> entry : masks.entrySet()) {
+            primitive.put(entry.getKey(), entry.getValue());
+        }
+        return primitive;
+    }
+
+    private static LongHashSet chunksOf(Map<Long, long[]> masks) {
+        LongHashSet chunks = new LongHashSet(masks == null ? 0 : masks.size());
+        if (masks == null || masks.isEmpty()) {
+            return chunks;
+        }
         for (Long key : masks.keySet()) {
             int cx = (int) (key >> 38);
             int cz = (int) ((key << 26) >> 38);
-            set.add(chunkKey(cx, cz));
+            chunks.add(chunkKey(cx, cz));
         }
-        return java.util.Set.copyOf(set);
+        return chunks;
     }
 
     public Map<Long, long[]> masks() {
@@ -109,7 +140,7 @@ public final class PlayerVisibility {
     }
 
     public long[] mask(long sectionKey) {
-        return masks.get(sectionKey);
+        return primitiveMasks.get(sectionKey);
     }
 
     public boolean hasVisibilityInChunk(int chunkX, int chunkZ) {
@@ -122,7 +153,7 @@ public final class PlayerVisibility {
 
     public boolean isVisible(int x, int y, int z) {
         long key = sectionKey(x >> 4, z >> 4, y >> 4);
-        long[] mask = masks.get(key);
+        long[] mask = primitiveMasks.get(key);
         if (mask == null) {
             return false;
         }
@@ -160,7 +191,8 @@ public final class PlayerVisibility {
 
     public void clear() {
         masks = Collections.emptyMap();
-        chunks = Collections.emptySet();
+        primitiveMasks = new Long2ObjectMap<>(0);
+        chunks = new LongHashSet(0);
         epoch++;
     }
 }

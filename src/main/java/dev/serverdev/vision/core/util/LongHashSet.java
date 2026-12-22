@@ -4,9 +4,12 @@ import java.util.Arrays;
 
 /** Minimal open-addressing long set. Not thread-safe. */
 public final class LongHashSet {
+    private static final byte EMPTY = 0;
+    private static final byte USED = 1;
+    private static final byte DELETED = 2;
+
     private long[] keys;
-    private boolean[] used;
-    private boolean[] deleted;
+    private byte[] states;
     private int deletedCount;
     private int size;
     private int mask;
@@ -26,8 +29,7 @@ public final class LongHashSet {
 
     private void alloc(int cap) {
         keys = new long[cap];
-        used = new boolean[cap];
-        deleted = new boolean[cap];
+        states = new byte[cap];
         mask = cap - 1;
         threshold = (int) (cap * 0.6f);
         size = 0;
@@ -57,25 +59,20 @@ public final class LongHashSet {
         }
         int i = mix(key) & mask;
         int firstDeleted = -1;
-        while (used[i]) {
-            if (keys[i] == key) {
+        while (states[i] != EMPTY) {
+            if (states[i] == USED && keys[i] == key) {
                 return false;
+            }
+            if (states[i] == DELETED && firstDeleted < 0) {
+                firstDeleted = i;
             }
             i = (i + 1) & mask;
         }
-        // Tombstones may sit before the empty slot; reuse the first one.
-        for (int j = mix(key) & mask; j != i; j = (j + 1) & mask) {
-            if (deleted[j]) {
-                firstDeleted = j;
-                break;
-            }
-        }
         if (firstDeleted >= 0) {
             i = firstDeleted;
-            deleted[i] = false;
             deletedCount--;
         }
-        used[i] = true;
+        states[i] = USED;
         keys[i] = key;
         size++;
         return true;
@@ -83,8 +80,8 @@ public final class LongHashSet {
 
     public boolean contains(long key) {
         int i = mix(key) & mask;
-        while (used[i] || deleted[i]) {
-            if (used[i] && keys[i] == key) {
+        while (states[i] != EMPTY) {
+            if (states[i] == USED && keys[i] == key) {
                 return true;
             }
             i = (i + 1) & mask;
@@ -94,10 +91,9 @@ public final class LongHashSet {
 
     public boolean remove(long key) {
         int i = mix(key) & mask;
-        while (used[i] || deleted[i]) {
-            if (used[i] && keys[i] == key) {
-                used[i] = false;
-                deleted[i] = true;
+        while (states[i] != EMPTY) {
+            if (states[i] == USED && keys[i] == key) {
+                states[i] = DELETED;
                 deletedCount++;
                 size--;
                 return true;
@@ -111,18 +107,17 @@ public final class LongHashSet {
         if (size == 0 && deletedCount == 0) {
             return;
         }
-        Arrays.fill(used, false);
-        Arrays.fill(deleted, false);
+        Arrays.fill(states, EMPTY);
         size = 0;
         deletedCount = 0;
     }
 
     private void rehash(int newCapacity) {
         long[] oldKeys = keys;
-        boolean[] oldUsed = used;
+        byte[] oldStates = states;
         alloc(newCapacity);
         for (int i = 0; i < oldKeys.length; i++) {
-            if (oldUsed[i]) {
+            if (oldStates[i] == USED) {
                 add(oldKeys[i]);
             }
         }

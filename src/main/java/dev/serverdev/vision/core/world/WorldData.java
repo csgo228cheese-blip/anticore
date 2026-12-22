@@ -2,12 +2,12 @@ package dev.serverdev.vision.core.world;
 
 import dev.serverdev.vision.core.block.BlockClassifier;
 import dev.serverdev.vision.core.block.BlockFlags;
+import dev.serverdev.vision.core.util.StripedLong2ObjectMap;
 
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Per-world cache of chunk metadata and section occupancy masks.
@@ -25,7 +25,7 @@ public final class WorldData implements VoxelWorld {
     private static final java.util.concurrent.atomic.AtomicLong VERSION_BASE =
             new java.util.concurrent.atomic.AtomicLong();
 
-    private final ConcurrentHashMap<Long, ChunkData> chunks = new ConcurrentHashMap<>();
+    private final StripedLong2ObjectMap<ChunkData> chunks = new StripedLong2ObjectMap<>();
     private final ThreadLocal<ChunkLookup> chunkLookup = ThreadLocal.withInitial(ChunkLookup::new);
     /**
      * Unique base per WorldData instance so a reloaded world with the same UUID
@@ -101,7 +101,9 @@ public final class WorldData implements VoxelWorld {
 
     @Override
     public boolean isChunkLoaded(int x, int z) {
-        return chunks.containsKey(chunkKey(x >> 4, z >> 4));
+        // Reuse the per-thread last-chunk cache: look-ahead and visibility
+        // walks call this before flags() for every step within the same chunk.
+        return chunkAt(x, z) != null;
     }
 
     public ChunkData chunkAt(int blockX, int blockZ) {

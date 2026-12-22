@@ -41,6 +41,56 @@ class LongCollectionsTest {
     }
 
     @Test
+    void setReusesTombstonesWithoutDuplicatingKeys() {
+        LongHashSet set = new LongHashSet(2);
+        for (long i = 0; i < 40; i++) {
+            assertTrue(set.add(i));
+        }
+        for (long i = 0; i < 40; i += 2) {
+            assertTrue(set.remove(i));
+        }
+        for (long i = 0; i < 40; i += 2) {
+            assertTrue(set.add(i), "removed key must be reinserted once");
+            assertFalse(set.add(i), "existing key after a tombstone must not duplicate");
+        }
+        assertEquals(40, set.size());
+        for (long i = 0; i < 40; i++) {
+            assertTrue(set.contains(i));
+        }
+    }
+
+    @Test
+    void stripedMapKeepsCollidingLongHashesDistinct() {
+        StripedLong2ObjectMap<String> map = new StripedLong2ObjectMap<>();
+        // All these chunk keys have Long.hashCode() == 0; a plain Long-keyed
+        // ConcurrentHashMap collapsed them into one tree bin.
+        long[] keys = {
+                WorldKey.of(1, 1), WorldKey.of(2, 2), WorldKey.of(3, 3),
+                WorldKey.of(-1, -1), WorldKey.of(1024, 1024), WorldKey.of(0, 0)
+        };
+        for (int i = 0; i < keys.length; i++) {
+            assertEquals(null, map.put(keys[i], "v" + i));
+        }
+        for (int i = 0; i < keys.length; i++) {
+            assertEquals("v" + i, map.get(keys[i]));
+            assertEquals("v" + i, map.putIfAbsent(keys[i], "other"));
+        }
+        assertEquals("v1", map.put(keys[1], "updated"));
+        assertEquals("updated", map.get(keys[1]));
+        assertEquals("v0", map.remove(keys[0]));
+        assertEquals(null, map.get(keys[0]));
+        assertEquals(keys.length - 1, map.size());
+        map.clear();
+        assertEquals(0, map.size());
+    }
+
+    private static final class WorldKey {
+        static long of(int x, int z) {
+            return ((long) x << 32) ^ (z & 0xFFFFFFFFL);
+        }
+    }
+
+    @Test
     void dequeIsFifoAndGrows() {
         LongArrayDeque deque = new LongArrayDeque(1);
         for (long i = 0; i < 10_000; i++) {

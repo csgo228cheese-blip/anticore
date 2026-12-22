@@ -67,6 +67,12 @@ terrain cache, line-of-sight visibility or resend scheduler.
   players joining at the same cell reuse the immutable mask arrays without a private
   `SpaceVisibility.State` (RAM saving) and without repeating the line-of-sight pass; moving
   players get their own state and a full client diff when they leave the cached cell.
+* **Hot-path data structures** - the world chunk table is a striped primitive `long -> ChunkData`
+  map with mixed hashing and lock-free reads (no `Long` boxing or tree-bin collisions), and
+  `isChunkLoaded` reuses the per-thread chunk lookup. `PlayerVisibility` stores primitive mask maps
+  and a primitive chunk set; resend scheduling caches an O(1) view snapshot per visibility epoch
+  and drains pending chunks without per-tick map copies or sorting. `LongHashSet` uses single-pass,
+  tombstone-aware probing.
 * **Async compute** - line-of-sight evaluation runs on a bounded worker pool. The main thread only
   snapshots positions, publishes finished snapshots and diffs the sections that actually changed.
 * **Mask layers** - consumers register a `ChunkMaskLayer`. Layers run in ascending `order()` for both
@@ -103,7 +109,7 @@ terrain cache, line-of-sight visibility or resend scheduler.
 mvn clean package
 ```
 
-The plugin is written to `target/AntiCore-1.7.8.jar`.
+The plugin is written to `target/AntiCore-1.7.9.jar`.
 
 ```bash
 mvn test
@@ -112,12 +118,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.7.8.jar` in `plugins/`.
+2. Put `AntiCore-1.7.9.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
 compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.7.8`).
+`com.github.csgo228cheese-blip:anticore:1.7.9`).
 
 ## Configuration
 

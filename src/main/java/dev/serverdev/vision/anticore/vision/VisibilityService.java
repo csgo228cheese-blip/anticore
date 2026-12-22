@@ -17,6 +17,7 @@ import dev.serverdev.vision.anticore.world.WorldCache;
 import dev.serverdev.vision.core.block.BlockFlags;
 import dev.serverdev.vision.core.prediction.MovementLookAhead;
 import dev.serverdev.vision.core.prediction.PredictionSettings;
+import dev.serverdev.vision.core.util.LongHashSet;
 import dev.serverdev.vision.core.visibility.PlayerVisibility;
 import dev.serverdev.vision.core.visibility.SharedVisibilityCache;
 import dev.serverdev.vision.core.visibility.SpaceVisibility;
@@ -33,6 +34,8 @@ import org.bukkit.entity.Player;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -81,7 +84,10 @@ public final class VisibilityService {
         /** Sections changed by unpublished partial passes of the current pass. */
         final Set<Long> pendingChanged = new HashSet<>();
         /** Chunks awaiting incremental block updates, with their last-sent base masks. */
-        final Map<Long, PendingBase> pendingResends = new HashMap<>();
+        final Map<Long, PendingBase> pendingResends = new LinkedHashMap<>();
+        /** O(1) snapshot view of the current published visibility for resend workers. */
+        PlayerVisibility cachedTargetView;
+        long cachedTargetEpoch = Long.MIN_VALUE;
         long lastComputeTick = Long.MIN_VALUE / 2;
         final Map<Long, Long> sentChunks = new ConcurrentHashMap<>();
         double eyeX;
@@ -901,42 +907,43 @@ public final class VisibilityService {
     private void enqueueResends(RuntimeState runtime, Map<Long, long[]> previous,
                                 double previousEyeX, double previousEyeY, double previousEyeZ,
                                 Map<Long, long[]> current, long[] changedSections, Player player) {
-        Set<Long> changedChunks = new HashSet<>();
-        List<Long> keys = new ArrayList<>();
+        LongHashSet changedChunks = new LongHashSet(8);
         if (runtime.fullDiff) {
             runtime.fullDiff = false;
             for (Long key : current.keySet()) {
-                keys.add(key);
+                enqueueSection(runtime, key, previous, previousEyeX, previousEyeY, previousEyeZ, changedChunks);
             }
             for (Long key : previous.keySet()) {
                 if (!current.containsKey(key)) {
-                    keys.add(key);
+                    enqueueSection(runtime, key, previous, previousEyeX, previousEyeY, previousEyeZ, changedChunks);
                 }
             }
         } else {
             for (long key : changedSections) {
-                keys.add(key);
+                enqueueSection(runtime, key, previous, previousEyeX, previousEyeY, previousEyeZ, changedChunks);
             }
         }
-        // Coalesce every change since the client's last state into one base
-        // snapshot per chunk. A pending chunk keeps its oldest base; a newer
-        // publish only adds sections that were not pending yet.
-        for (Long sectionKey : keys) {
-            long chunkKey = chunkKeyOfSection(sectionKey);
-            PendingBase base = runtime.pendingResends.get(chunkKey);
-            if (base == null) {
-                base = new PendingBase(new HashMap<>(), previousEyeX, previousEyeY, previousEyeZ);
-                runtime.pendingResends.put(chunkKey, base);
-            }
-            if (!base.masks().containsKey(sectionKey)) {
-                base.masks().put(sectionKey, previous.get(sectionKey));
-            }
-            changedChunks.add(chunkKey);
+        if (!changedChunks.isEmpty()) {
+            scheduledChunks.add(changedChunks.size());
         }
-        if (changedChunks.isEmpty()) {
-            return;
+    }
+
+    // Coalesce every change since the client's last state into one base
+    // snapshot per chunk. A pending chunk keeps its oldest base; a newer
+    // publish only adds sections that were not pending yet.
+    private static void enqueueSection(RuntimeState runtime, long sectionKey, Map<Long, long[]> previous,
+                                       double previousEyeX, double previousEyeY, double previousEyeZ,
+                                       LongHashSet changedChunks) {
+        long chunkKey = chunkKeyOfSection(sectionKey);
+        PendingBase base = runtime.pendingResends.get(chunkKey);
+        if (base == null) {
+            base = new PendingBase(new HashMap<>(), previousEyeX, previousEyeY, previousEyeZ);
+            runtime.pendingResends.put(chunkKey, base);
         }
-        scheduledChunks.add(changedChunks.size());
+        if (!base.masks().containsKey(sectionKey)) {
+            base.masks().put(sectionKey, previous.get(sectionKey));
+        }
+        changedChunks.add(chunkKey);
     }
 
     /**
@@ -973,17 +980,22 @@ public final class VisibilityService {
                 continue;
             }
             UUID playerId = player.getUniqueId();
-            PlayerVisibility targetView = PlayerVisibility.view(playerId, currentVisibility.masks(),
-                    currentVisibility.eyeX(), currentVisibility.eyeY(), currentVisibility.eyeZ());
+            long visibilityEpoch = currentVisibility.epoch();
+            if (runtime.cachedTargetView == null || runtime.cachedTargetEpoch != visibilityEpoch) {
+                runtime.cachedTargetView = PlayerVisibility.viewFrom(currentVisibility);
+                runtime.cachedTargetEpoch = visibilityEpoch;
+            }
+            PlayerVisibility targetView = runtime.cachedTargetView;
             int pcx = player.getLocation().getBlockX() >> 4;
             int pcz = player.getLocation().getBlockZ() >> 4;
-            List<Long> keys = new ArrayList<>(runtime.pendingResends.keySet());
-            keys.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
             long now = System.nanoTime();
-            for (Long key : keys) {
+            Iterator<Map.Entry<Long, PendingBase>> iterator = runtime.pendingResends.entrySet().iterator();
+            while (iterator.hasNext()) {
                 if (resendBudget <= 0 || queuedResends.get() >= MAX_QUEUED_RESENDS) {
                     return;
                 }
+                Map.Entry<Long, PendingBase> entry = iterator.next();
+                long key = entry.getKey();
                 Long sentAt = runtime.sentChunks.get(key);
                 if (sentAt == null || now - sentAt < 20_000_000L) {
                     // The initial column has not been written yet (or was
@@ -992,14 +1004,12 @@ public final class VisibilityService {
                     continue;
                 }
                 int cx = (int) (key >> 32);
-                int cz = key.intValue();
+                int cz = (int) key;
                 if (Math.abs(cx - pcx) > 16 || Math.abs(cz - pcz) > 16) {
                     continue;
                 }
-                PendingBase base = runtime.pendingResends.remove(key);
-                if (base == null) {
-                    continue;
-                }
+                PendingBase base = entry.getValue();
+                iterator.remove();
                 World world = player.getWorld();
                 WorldCache.CachedColumn cached = worlds.cachedColumn(world, cx, cz);
                 if (cached == null) {

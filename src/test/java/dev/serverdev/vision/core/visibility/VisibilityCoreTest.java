@@ -84,6 +84,25 @@ class VisibilityCoreTest {
     }
 
     @Test
+    void viewFromSnapshotsPublishedVisibilityWithoutCopying() {
+        PlayerVisibility visibility = new PlayerVisibility(UUID.randomUUID());
+        Map<Long, long[]> first = new HashMap<>();
+        VisibilityEngine.mark(first, 0, 0, 0);
+        visibility.publish(first, 0, 0, 0, 0, 0);
+        PlayerVisibility snapshot = PlayerVisibility.viewFrom(visibility);
+
+        Map<Long, long[]> second = new HashMap<>();
+        VisibilityEngine.mark(second, 32, 64, 48);
+        visibility.publish(second, 10, 20, 30, 0, 0);
+
+        assertTrue(snapshot.isVisible(0, 0, 0), "snapshot keeps the old masks");
+        assertFalse(snapshot.isVisible(32, 64, 48));
+        assertTrue(snapshot.hasVisibilityInChunk(0, 0));
+        assertFalse(snapshot.hasVisibilityInChunk(2, 3));
+        assertTrue(visibility.isVisible(32, 64, 48), "live visibility moved on");
+    }
+
+    @Test
     void clearRemovesAllMasks() {
         PlayerVisibility visibility = new PlayerVisibility(UUID.randomUUID());
         Map<Long, long[]> masks = new HashMap<>();
