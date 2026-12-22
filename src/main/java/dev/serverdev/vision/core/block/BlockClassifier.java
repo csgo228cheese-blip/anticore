@@ -149,6 +149,9 @@ public final class BlockClassifier {
         if (isTerrainName(name)) {
             flags |= BlockFlags.TERRAIN;
         }
+        if (isGrassName(name)) {
+            flags |= BlockFlags.GRASS;
+        }
         return flags;
     }
 
@@ -177,6 +180,11 @@ public final class BlockClassifier {
                 || name.contains("leaves") || name.endsWith("_log") || name.endsWith("_wood")
                 || name.contains("mushroom_block") || name.equals("mangrove_roots")
                 || name.equals("bamboo_block");
+    }
+
+    /** Grass block is the primary natural ground-surface anchor. */
+    public static boolean isGrassName(String name) {
+        return "grass_block".equals(name);
     }
 
     /** Tree parts never define the terrain surface of a column. */

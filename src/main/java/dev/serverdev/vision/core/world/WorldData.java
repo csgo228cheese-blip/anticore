@@ -319,6 +319,15 @@ public final class WorldData implements VoxelWorld {
         return data.surfaceY(x, z);
     }
 
+    /** Highest grass-block anchor near the surface in the column, or minHeight - 1. */
+    public int grassSurfaceY(int x, int z) {
+        ChunkData data = chunkAt(x, z);
+        if (data == null) {
+            return minHeight - 1;
+        }
+        return data.grassSurfaceY(x, z);
+    }
+
     public boolean isProtected(int x, int y, int z, int surfaceLayers) {
         ChunkData data = chunkAt(x, z);
         if (data == null) {

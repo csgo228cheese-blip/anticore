@@ -63,11 +63,16 @@ public final class ChunkMasker {
                 }
                 long[] visible = visibility == null ? null
                         : visibility.mask(PlayerVisibility.sectionKey(data.chunkX(), data.chunkZ(), sectionY));
-                boolean fullyBelow = true;
-                for (int z = 0; z < 16 && fullyBelow; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        if (data.surfaceY(x, z) - layers < baseY + 15) {
-                            fullyBelow = false;
+                boolean fullyBelow = !settings.hasExempt() && !data.sectionTouchesGrassBand(baseY, layers);
+                if (fullyBelow) {
+                    for (int z = 0; z < 16; z++) {
+                        for (int x = 0; x < 16; x++) {
+                            if (data.surfaceY(x, z) - layers < baseY + 15) {
+                                fullyBelow = false;
+                                break;
+                            }
+                        }
+                        if (!fullyBelow) {
                             break;
                         }
                     }
@@ -105,7 +110,8 @@ public final class ChunkMasker {
                 int worldZ = (data.chunkZ() << 4) + z;
                 for (int x = 0; x < 16; x++) {
                     int surface = data.surfaceY(x, z);
-                    boolean protectedBlock = worldY > surface - layers;
+                    boolean protectedBlock = worldY > surface - layers
+                            || data.isGrassProtected(x, worldY, z, layers);
                     boolean floatingGap = data.isFloatingGap(x, worldY, z);
                     boolean exempt = settings.hasExempt()
                             && settings.isExempt((data.chunkX() << 4) + x, worldY, worldZ);

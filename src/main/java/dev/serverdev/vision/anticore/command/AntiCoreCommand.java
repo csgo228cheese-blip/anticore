@@ -116,6 +116,7 @@ public final class AntiCoreCommand implements BasicCommand {
         line(sender, "player", target.getName());
         line(sender, "position", x + "," + y + "," + z);
         line(sender, "surface", Integer.toString(plugin.anticore().surfaceY(target.getWorld(), x, z)));
+        line(sender, "grass", Integer.toString(plugin.anticore().grassSurfaceY(target.getWorld(), x, z)));
         line(sender, "flags", Integer.toString(plugin.anticore().flags(target.getWorld(), x, y, z)));
         line(sender, "visible", Boolean.toString(plugin.anticore().isVisible(target, x, y, z)));
         line(sender, "hidden(5)", Boolean.toString(plugin.anticore().isHidden(target, x, y, z, 5)));

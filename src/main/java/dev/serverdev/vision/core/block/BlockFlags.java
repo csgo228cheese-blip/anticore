@@ -35,6 +35,12 @@ public final class BlockFlags {
      * uniform grey stone wall; only air and non-terrain blocks are replaced.
      */
     public static final int TERRAIN = 1 << 9;
+    /**
+     * Grass block: a strong natural ground-surface anchor. Used as an
+     * additional signal (alongside the highest landscape block) for deciding
+     * what is surface or near-surface, never as a replacement.
+     */
+    public static final int GRASS = 1 << 10;
 
     private BlockFlags() {
     }
@@ -73,5 +79,9 @@ public final class BlockFlags {
 
     public static boolean isTerrain(int flags) {
         return (flags & TERRAIN) != 0;
+    }
+
+    public static boolean isGrass(int flags) {
+        return (flags & GRASS) != 0;
     }
 }

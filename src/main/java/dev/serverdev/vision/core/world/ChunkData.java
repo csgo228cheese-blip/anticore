@@ -27,6 +27,14 @@ public final class ChunkData {
             new java.util.concurrent.locks.ReentrantReadWriteLock();
     private volatile int[] surfaceY;
     /**
+     * Highest grass block per column within a near-surface depth below the
+     * highest landscape block, or {@code minY - 1} when the column has none.
+     * A secondary ground-surface anchor; {@link #surfaceY} remains the primary
+     * landscape surface.
+     */
+    private volatile int[] grassSurfaceY = new int[256];
+    private static final int GRASS_SURFACE_SCAN_DEPTH = 64;
+    /**
      * Open exterior gaps under elevated landscape masses, stored as up to
      * {@link #MAX_OPEN_GAPS} (bottom, top) exclusive y-intervals per column.
      * A cell is preserved when bottom < y < top.
@@ -64,7 +72,9 @@ public final class ChunkData {
         this.classifier = classifier;
         this.defaultFillStateId = defaultFillStateId;
         this.sectionData = new AtomicReferenceArray<>(sectionCount);
-        this.surfaceY = computeSurface(sections, minSectionY, classifier, openWater);
+        int[] grass = new int[256];
+        this.surfaceY = computeSurface(sections, minSectionY, classifier, openWater, grass);
+        this.grassSurfaceY = grass;
         this.hasFloatingCandidates = hasFloatingCandidate(sections, minSectionY, classifier,
                 this.surfaceY, minSectionY * 16);
         this.hasOpenWater = anyOpenWater(openWater);
@@ -145,6 +155,42 @@ public final class ChunkData {
         return surfaceY[(localZ & 15) << 4 | (localX & 15)];
     }
 
+    /** Highest grass-block anchor in the column near the surface, or minY - 1. */
+    public int grassSurfaceY(int localX, int localZ) {
+        return grassSurfaceY[(localZ & 15) << 4 | (localX & 15)];
+    }
+
+    public boolean hasGrassSurface(int localX, int localZ) {
+        return grassSurfaceY[((localZ & 15) << 4) | (localX & 15)] >= minSectionY * 16;
+    }
+
+    private static boolean isGrassProtected(int surface, int grass, int minY, int worldY, int layers) {
+        if (grass < minY) {
+            return false;
+        }
+        return worldY > grass - layers && worldY <= grass + 1;
+    }
+
+    /** True for the grass block itself and the near-surface band around it. */
+    public boolean isGrassProtected(int localX, int worldY, int localZ, int layers) {
+        int col = ((localZ & 15) << 4) | (localX & 15);
+        return isGrassProtected(surfaceY[col], grassSurfaceY[col], minSectionY * 16, worldY, layers);
+    }
+
+    /** True when the section [baseY, baseY+15] contains a grass-protected cell. */
+    public boolean sectionTouchesGrassBand(int baseY, int layers) {
+        int minY = minSectionY * 16;
+        int low = baseY;
+        int high = baseY + 15;
+        for (int col = 0; col < 256; col++) {
+            int grass = grassSurfaceY[col];
+            if (grass >= minY && grass + 1 >= low && grass - layers + 1 <= high) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public int maxSurfaceY() {
         return maxSurfaceY;
     }
@@ -154,7 +200,11 @@ public final class ChunkData {
     }
 
     public boolean isProtected(int localX, int worldY, int localZ, int surfaceLayers) {
-        return worldY > surfaceY(localX, localZ) - surfaceLayers;
+        int col = ((localZ & 15) << 4) | (localX & 15);
+        int minY = minSectionY * 16;
+        int surface = surfaceY[col];
+        return worldY > surface - surfaceLayers
+                || isGrassProtected(surface, grassSurfaceY[col], minY, worldY, surfaceLayers);
     }
 
     public boolean hasFloatingIslands() {
@@ -328,11 +378,65 @@ public final class ChunkData {
                 recomputeOpenWater(lx, lz, updated);
                 recomputeSurfaceBounds();
             }
+            int oldGrass = grassSurfaceY[col];
+            int updatedGrass = oldGrass;
+            int minScanY = Math.max(minSectionY * 16, updated - GRASS_SURFACE_SCAN_DEPTH);
+            if ((newFlags & BlockFlags.GRASS) != 0) {
+                if (worldY > updatedGrass && worldY >= minScanY) {
+                    updatedGrass = worldY;
+                }
+            } else if ((oldFlags & BlockFlags.GRASS) != 0 && worldY == oldGrass) {
+                updatedGrass = scanDownForGrass(idx, lx, lz, oldGrass - 1,
+                        Math.max(minSectionY * 16, updated - GRASS_SURFACE_SCAN_DEPTH));
+            }
+            if (updatedGrass != oldGrass) {
+                int[] copy = grassSurfaceY.clone();
+                copy[col] = updatedGrass;
+                grassSurfaceY = copy;
+            }
             version++;
             return new BlockUpdate(oldState, stateId, old, updated);
         } finally {
             sectionLock.writeLock().unlock();
         }
+    }
+
+    private int scanDownForGrass(int fromSection, int lx, int lz, int startY, int minScanY) {
+        int idx = fromSection;
+        int y = Math.min(startY, maxSurfaceY);
+        while (idx >= 0) {
+            int base = (minSectionY + idx) * 16;
+            if (y < base) {
+                idx--;
+                if (idx < 0) {
+                    break;
+                }
+                y = (minSectionY + idx) * 16 + 15;
+                continue;
+            }
+            if (y > base + 15) {
+                y = base + 15;
+            }
+            BaseChunk section = sections[idx];
+            if (section != null && !section.isEmpty()) {
+                while (y >= base && y >= minScanY) {
+                    if ((classifier.flags(section.getBlockId(lx, y & 15, lz)) & BlockFlags.GRASS) != 0) {
+                        return y;
+                    }
+                    y--;
+                }
+            } else {
+                y = base - 1;
+            }
+            if (y < minScanY) {
+                break;
+            }
+            idx--;
+            if (idx >= 0) {
+                y = (minSectionY + idx) * 16 + 15;
+            }
+        }
+        return minSectionY * 16 - 1;
     }
 
     private int scanDown(int fromSection, int lx, int lz, int startY) {
@@ -453,13 +557,14 @@ public final class ChunkData {
      * highest landscape block of every column.</p>
      */
     private static int[] computeSurface(BaseChunk[] sections, int minSectionY, BlockClassifier classifier,
-                                        boolean[] openWater) {
+                                        boolean[] openWater, int[] grassSurface) {
         int[] surface = new int[256];
         int minY = minSectionY * 16;
         for (int x = 0; x < 16; x++) {
             for (int z = 0; z < 16; z++) {
                 int col = (z << 4) | x;
                 int found = minY - 1;
+                int grassFound = minY - 1;
                 boolean water = false;
                 outer:
                 for (int idx = sections.length - 1; idx >= 0; idx--) {
@@ -468,20 +573,31 @@ public final class ChunkData {
                         continue;
                     }
                     for (int y = 15; y >= 0; y--) {
+                        int worldY = (minSectionY + idx) * 16 + y;
                         int flags = classifier.flags(section.getBlockId(x, y, z));
                         if ((flags & BlockFlags.TREE) != 0) {
                             continue;
                         }
-                        if ((flags & BlockFlags.LANDSCAPE) != 0) {
-                            found = (minSectionY + idx) * 16 + y;
-                            break outer;
+                        if (found == minY - 1) {
+                            if ((flags & BlockFlags.LANDSCAPE) != 0) {
+                                found = worldY;
+                            } else if ((flags & BlockFlags.WATER) != 0) {
+                                water = true;
+                            }
                         }
-                        if ((flags & BlockFlags.WATER) != 0) {
-                            water = true;
+                        if (grassFound == minY - 1 && (flags & BlockFlags.GRASS) != 0) {
+                            grassFound = worldY;
+                        }
+                        if (found != minY - 1) {
+                            if (grassFound != minY - 1
+                                    || worldY <= found - GRASS_SURFACE_SCAN_DEPTH) {
+                                break outer;
+                            }
                         }
                     }
                 }
                 surface[col] = found;
+                grassSurface[col] = grassFound;
                 openWater[col] = water;
             }
         }
@@ -796,6 +912,14 @@ public final class ChunkData {
             }
             if (chunk == this ? isLandscapeRaw(lx, y, lz) : chunk.isLocalLandscapeCell(lx, y, lz)) {
                 return false;
+            }
+            // Grass is a strong ground anchor: a column with grass below the
+            // ray is outside terrain even when a higher roof/overhang/structure
+            // raised surfaceY. This keeps natural arches and overhangs above
+            // ordinary grass ground open without replacing surfaceY.
+            int grass = chunk.grassSurfaceY(lx, lz);
+            if (grass >= chunk.minSectionY() * 16 && grass < y) {
+                return true;
             }
         }
         return false;

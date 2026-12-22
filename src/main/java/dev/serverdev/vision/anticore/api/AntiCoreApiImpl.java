@@ -72,6 +72,12 @@ public final class AntiCoreApiImpl implements AntiCoreApi, VisionService {
     }
 
     @Override
+    public int grassSurfaceY(World world, int x, int z) {
+        WorldData data = worlds.world(world);
+        return data == null ? world.getMinHeight() - 1 : data.grassSurfaceY(x, z);
+    }
+
+    @Override
     public boolean isEnabled(World world) {
         return plugin.config().enabled() && plugin.config().worldEnabled(world.getName());
     }

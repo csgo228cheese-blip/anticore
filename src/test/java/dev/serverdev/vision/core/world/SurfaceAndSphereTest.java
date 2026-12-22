@@ -20,6 +20,17 @@ class SurfaceAndSphereTest {
     }
 
     @Test
+    void grassBlockIsRecognisedAsGroundAnchor() {
+        assertTrue(BlockClassifier.isGrassName("grass_block"));
+        assertFalse(BlockClassifier.isGrassName("dirt"));
+        assertFalse(BlockClassifier.isGrassName("short_grass"));
+        assertTrue(dev.serverdev.vision.core.block.BlockFlags.isGrass(
+                dev.serverdev.vision.core.block.BlockFlags.GRASS | dev.serverdev.vision.core.block.BlockFlags.LANDSCAPE));
+        assertFalse(dev.serverdev.vision.core.block.BlockFlags.isGrass(
+                dev.serverdev.vision.core.block.BlockFlags.LANDSCAPE));
+    }
+
+    @Test
     void waterAndTreeBlocksAreNotLandscapeNames() {
         assertTrue(BlockClassifier.isTreeName("oak_log"));
         assertFalse(BlockClassifier.isTreeName("water"));

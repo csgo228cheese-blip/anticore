@@ -26,6 +26,9 @@ public interface AntiCoreApi {
     /** Highest landscape block Y at the column (water/leaves/logs excluded), or {@code minHeight - 1} if unknown. */
     int surfaceY(World world, int x, int z);
 
+    /** Highest grass-block anchor near the surface, or {@code minHeight - 1} when none. */
+    int grassSurfaceY(World world, int x, int z);
+
     boolean isEnabled(World world);
 
     PlayerVisibility visibility(Player player);
