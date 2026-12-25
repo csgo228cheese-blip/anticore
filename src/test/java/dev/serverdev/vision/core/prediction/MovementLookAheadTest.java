@@ -11,6 +11,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 class MovementLookAheadTest {
+    @Test
+    void samePredictionCellUsesFloorAcrossZero() {
+        var eye = new MovementLookAhead.Eye(-0.2, 1.2, -2.0, 3.0);
+        assertEquals(true, eye.sameCell(new MovementLookAhead.Eye(-0.9, 1.8, -1.5, 2.0)));
+        assertEquals(false, eye.sameCell(new MovementLookAhead.Eye(0.1, 1.2, -2.0, 3.0)));
+    }
+
     private static final class LookWorld implements VoxelWorld {
         private final Set<Long> solid = new HashSet<>();
         private final Set<Long> unloaded = new HashSet<>();
@@ -95,5 +102,34 @@ class MovementLookAheadTest {
         assertNull(MovementLookAhead.predict(world, 0.5, 10.0, 0.5, 0.0, 0.0, 0.0, 15, 12.0));
         world.unload(0, 0);
         assertNull(MovementLookAhead.predict(world, 0.5, 10.0, 0.5, 1.0, 0.0, 0.0, 15, 12.0));
+    }
+
+    @Test
+    void clipsAtTheFirstBarrierBetweenQuarterStepsInBothDirections() {
+        for (int sign : new int[]{1, -1}) {
+            LookWorld world = new LookWorld();
+            world.solid(sign * 6, 10, 0);
+            var eye = MovementLookAhead.predict(world, 0.5, 10.0, 0.5, sign, 0, 0, 15, 12);
+            assertEquals(5.0, eye.distance(), 1e-8);
+            assertEquals(0.5 + sign * 5, eye.x(), 1e-8);
+        }
+    }
+
+    @Test
+    void neverPredictsFromInsideASolidOrAcrossAnUnloadedChunk() {
+        LookWorld world = new LookWorld();
+        world.solid(0, 10, 0);
+        assertNull(MovementLookAhead.predict(world, 0.5, 10, 0.5, 1, 0, 0, 15, 12));
+        world.unload(16, 0);
+        var eye = MovementLookAhead.predict(world, 8.5, 10, 0.5, 1, 0, 0, 15, 12);
+        assertEquals(15.5, eye.x(), 1e-8);
+    }
+
+    @Test
+    void handlesMixedSignDiagonalEndingOnVoxelEdge() {
+        var eye = MovementLookAhead.predict(new LookWorld(), 1, 11, 0, -1, -1, 1, 1, 5);
+        assertEquals(0, eye.x(), 1e-8);
+        assertEquals(10, eye.y(), 1e-8);
+        assertEquals(1, eye.z(), 1e-8);
     }
 }

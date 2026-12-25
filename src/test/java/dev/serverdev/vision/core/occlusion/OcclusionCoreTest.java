@@ -94,4 +94,36 @@ class OcclusionCoreTest {
         assertTrue(LineOfSightTester.isPointOccluded(source, 4.5, 0.25, 0.5));
         assertFalse(LineOfSightTester.isPointOccluded(source, 4.5, 0.75, 0.5));
     }
+
+    @Test
+    void fullWallStopsAfterOneRayButAnOpeningStillUsesTheSilhouette() {
+        SectionMask wall = SectionMask.EMPTY;
+        for (int y = 0; y < 4; y++) wall = wall.withBlock(SectionMask.index(5, y, 0), true, null);
+        SectionMask solid = wall;
+        SectionMask gap = wall.withBlock(SectionMask.index(5, 1, 0), false, null);
+        assertEquals(-1, LineOfSightTester.anySampleClear((x,y,z) -> solid,
+                0.5, 2.7, 0.5, 8, 0.1, 0.2, 8.6, 2.3, 0.8));
+        assertTrue(LineOfSightTester.anySampleClear((x,y,z) -> gap,
+                0.5, 2.7, 0.5, 8, 0.1, 0.2, 8.6, 2.3, 0.8) > 0);
+    }
+
+    @Test
+    void strictSamplingAgreesWithEquivalentFullSizePartialBoxes() {
+        java.util.Random random = new java.util.Random(12493);
+        for (int run = 0; run < 500; run++) {
+            SectionMask full = SectionMask.EMPTY, partial = SectionMask.EMPTY;
+            for (int i = 0; i < 32; i++) {
+                int index = SectionMask.index(4 + random.nextInt(6), random.nextInt(5), random.nextInt(5));
+                full = full.withBlock(index, true, null);
+                partial = partial.withBlock(index, false, new VoxelBox[]{VoxelBox.FULL});
+            }
+            double y = 0.5 + random.nextDouble() * 3, z = 0.5 + random.nextDouble() * 3;
+            assertEquals(seesTarget(partial, y, z), seesTarget(full, y, z), "layout " + run);
+        }
+    }
+
+    private boolean seesTarget(SectionMask mask, double eyeY, double eyeZ) {
+        return LineOfSightTester.anySampleClear((x,y,z) -> mask,
+                0.5, eyeY, eyeZ, 12, 1, 1.8, 12.6, 3, 2.4) > 0;
+    }
 }

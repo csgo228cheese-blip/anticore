@@ -65,7 +65,8 @@ public final class LineOfSightTester {
 
         // Fast path: one ray to the hitbox centre. Most visible targets stop here.
         int rays = 1;
-        if (clear(source, ex, ey, ez, cx, midY, cz, includeEndCell)) {
+        double hit = RayCaster.trace(source, ex, ey, ez, cx, midY, cz, includeEndCell);
+        if (hit < 0.0) {
             return rays;
         }
         // The eye shares the target box (point-blank overlap): the target is visible.
@@ -79,6 +80,22 @@ public final class LineOfSightTester {
         double vlen = Math.sqrt(vx * vx + vy * vy + vz * vz);
         if (vlen < 1e-9) {
             return rays;
+        }
+        // At a fixed fraction along every eye-to-box segment, the possible
+        // points form a smaller axis-aligned box. If *all* cells touching
+        // that box are full cubes, no silhouette sample can be visible.
+        // Legacy mode excludes the endpoint cell, so keep its exact sampler.
+        // Step along the hit face normal, even for an oblique ray. A
+        // partial shape may have no grid-aligned face, in which case the
+        // slice is just a hint and still requires the full-cube proof.
+        double normal = Math.max(Math.abs(vx), Math.max(Math.abs(vy), Math.abs(vz)));
+        if (vx != 0 && onGrid(ex + hit * vx)) normal = Math.abs(vx);
+        else if (vz != 0 && onGrid(ez + hit * vz)) normal = Math.abs(vz);
+        else if (vy != 0 && onGrid(ey + hit * vy)) normal = Math.abs(vy);
+        double slice = hit + 0.4 / normal;
+        if (includeEndCell && slice < 0.999 && w <= 3 && h <= 4 && d <= 3
+                && solidSlice(source, ex, ey, ez, minX, minY, minZ, maxX, maxY, maxZ, slice)) {
+            return -rays;
         }
         double dx = vx / vlen;
         double dy = vy / vlen;
@@ -216,6 +233,32 @@ public final class LineOfSightTester {
             }
         }
         return -rays;
+    }
+
+    private static boolean onGrid(double coordinate) {
+        return Math.abs(coordinate - Math.rint(coordinate)) < 1e-7;
+    }
+
+    private static boolean solidSlice(OcclusionSource source, double ex, double ey, double ez,
+                                      double minX, double minY, double minZ,
+                                      double maxX, double maxY, double maxZ, double t) {
+        // Include boundaries and allow for rounding near the world border.
+        final double pad = 1e-5;
+        int x0 = RayCaster.fastFloor(ex + (minX - ex) * t - pad);
+        int y0 = RayCaster.fastFloor(ey + (minY - ey) * t - pad);
+        int z0 = RayCaster.fastFloor(ez + (minZ - ez) * t - pad);
+        int x1 = RayCaster.fastFloor(ex + (maxX - ex) * t + pad);
+        int y1 = RayCaster.fastFloor(ey + (maxY - ey) * t + pad);
+        int z1 = RayCaster.fastFloor(ez + (maxZ - ez) * t + pad);
+        for (int y = y0; y <= y1; y++) {
+            for (int z = z0; z <= z1; z++) {
+                for (int x = x0; x <= x1; x++) {
+                    if (!source.section(x >> 4, y >> 4, z >> 4)
+                            .isFull(SectionMask.index(x & 15, y & 15, z & 15))) return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static int edgeFirst(int order, int count) {

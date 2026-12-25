@@ -66,13 +66,19 @@ public final class VisibilityService {
     private static final java.util.concurrent.atomic.AtomicLong SESSION_SEQUENCE =
             new java.util.concurrent.atomic.AtomicLong();
 
+    private static final class LookAheadPass {
+        final SpaceVisibility.State scratch = new SpaceVisibility.State();
+        MovementLookAhead.Eye emptyEye;
+        long terrainVersion;
+    }
+
     private static final class RuntimeState {
         /**
          * Unique per join. A counter that restarted at zero for every runtime
          * let queued sends from a fast previous session pass the generation
          * check against the new session and steal the single resend worker.
          */
-        long generation = SESSION_SEQUENCE.incrementAndGet();
+        volatile long generation = SESSION_SEQUENCE.incrementAndGet();
         final VisibilityBuffer buffer = new VisibilityBuffer();
         /**
          * Null while the player is served by the shared snapshot cache; a
@@ -80,7 +86,7 @@ public final class VisibilityService {
          */
         volatile SpaceVisibility.State space;
         /** Reused scratch state for the movement look-ahead pass; owned by one worker. */
-        SpaceVisibility.State lookAheadSpace;
+        LookAheadPass lookAheadSpace;
         boolean spaceIncomplete;
         /** Sections changed by unpublished partial passes of the current pass. */
         final Set<Long> pendingChanged = new HashSet<>();
@@ -90,7 +96,25 @@ public final class VisibilityService {
         PlayerVisibility cachedTargetView;
         long cachedTargetEpoch = Long.MIN_VALUE;
         long lastComputeTick = Long.MIN_VALUE / 2;
-        final Long2LongMap sentChunks = new Long2LongMap(32);
+        // Chunk packets can arrive on Netty while the main thread drains resends.
+        private final Long2LongMap sentChunks = new Long2LongMap(32);
+
+        synchronized void sent(long key, long time) {
+            sentChunks.put(key, time);
+        }
+
+        synchronized long sentAt(long key) {
+            return sentChunks.get(key);
+        }
+
+        synchronized void forget(long key) {
+            sentChunks.remove(key);
+        }
+
+        synchronized void resetSent() {
+            sentChunks.clear();
+        }
+
         double eyeX;
         double eyeY;
         double eyeZ;
@@ -103,10 +127,29 @@ public final class VisibilityService {
         long sampleTick = Long.MIN_VALUE;
         float yaw;
         float pitch;
-        boolean dirty = true;
+        volatile boolean dirty = true;
         /** Next publish must diff every mask (join, teleport, world change). */
         boolean fullDiff = true;
-        boolean inFlight;
+        volatile boolean inFlight;
+        // A non-null world offers the idle private state to a single edit.
+        // Changes of ownership are serialized, never the BFS or packet I/O.
+        volatile UUID editWorld;
+        volatile DirtyBlock earlyEdit;
+
+        synchronized void invalidate() {
+            editWorld = null;
+            earlyEdit = null;
+            generation = SESSION_SEQUENCE.incrementAndGet();
+            if (inFlight) space = null;
+            inFlight = false;
+        }
+
+        synchronized boolean takeForTick() {
+            if (inFlight) return false;
+            editWorld = null;
+            return true;
+        }
+
         Map<Long, long[]> previous = Map.of();
         double previousEyeX;
         double previousEyeY;
@@ -168,6 +211,7 @@ public final class VisibilityService {
     private int initialCursor;
     private final LongAdder totalComputeNanos = new LongAdder();
     private final LongAdder computeCount = new LongAdder();
+    private final LongAdder earlyEdits = new LongAdder();
     private final LongAdder dirtyComputes = new LongAdder();
     private final LongAdder movedComputes = new LongAdder();
     private final LongAdder blockChangeCalls = new LongAdder();
@@ -176,6 +220,7 @@ public final class VisibilityService {
     private final LongAdder initialSendCount = new LongAdder();
     private final LongAdder resendNanos = new LongAdder();
     private final LongAdder resendSkippedMissingColumn = new LongAdder();
+    private final LongAdder lookAheadSkipped = new LongAdder();
     private final LongAdder lookAheadRuns = new LongAdder();
     private final LongAdder lookAheadMerges = new LongAdder();
     private final LongAdder lookAheadNanos = new LongAdder();
@@ -240,7 +285,7 @@ public final class VisibilityService {
         getOrCreate(player);
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         releaseClaim(runtime);
-        runtime.generation = SESSION_SEQUENCE.incrementAndGet();
+        runtime.invalidate();
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
         runtime.previous = Map.of();
@@ -267,7 +312,7 @@ public final class VisibilityService {
         RuntimeState runtime = runtimes.remove(player.getUniqueId());
         if (runtime != null) {
             releaseClaim(runtime);
-            runtime.generation++;
+            runtime.invalidate();
             runtime.buffer.clear();
             runtime.heldChunks.clear();
             runtime.heldColumns.clear();
@@ -286,8 +331,7 @@ public final class VisibilityService {
         visibility.clear();
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         releaseClaim(runtime);
-        runtime.generation++;
-        runtime.inFlight = false;
+        runtime.invalidate();
         // Keep the explored-section buffer: a same-world teleport must not wipe
         // what the player has already mapped.
         runtime.previous = Map.of();
@@ -296,18 +340,15 @@ public final class VisibilityService {
         runtime.previousEyeZ = 0.0;
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
-        runtime.joining = false;
-        runtime.holdEnded = false;
+        // Paper already considers held initial packets sent. A same-world
+        // teleport keeps overlapping columns, so discarding either queue here
+        // would leave permanent holes. Unload events retire columns we leave.
         runtime.spaceIncomplete = false;
         runtime.lookAheadSpace = null;
         runtime.velX = 0.0;
         runtime.velY = 0.0;
         runtime.velZ = 0.0;
         runtime.sampleTick = Long.MIN_VALUE;
-        runtime.heldChunks.clear();
-        runtime.heldColumns.clear();
-        runtime.initialQueue.clear();
-        runtime.initialColumns.clear();
         runtime.dirty = true;
         runtime.fullDiff = true;
         runtime.lastComputeTick = Long.MIN_VALUE / 2;
@@ -318,8 +359,7 @@ public final class VisibilityService {
         visibility.clear();
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         releaseClaim(runtime);
-        runtime.generation++;
-        runtime.inFlight = false;
+        runtime.invalidate();
         runtime.buffer.clear();
         runtime.space = null;
         runtime.lookAheadSpace = null;
@@ -327,7 +367,7 @@ public final class VisibilityService {
         runtime.previous = Map.of();
         runtime.pendingChanged.clear();
         runtime.pendingResends.clear();
-        runtime.sentChunks.clear();
+        runtime.resetSent();
         runtime.joining = false;
         runtime.holdEnded = false;
         runtime.heldChunks.clear();
@@ -407,8 +447,20 @@ public final class VisibilityService {
             if (space != null) {
                 space.chunkLoaded();
             }
-            runtime.sentChunks.put(WorldData.chunkKey(chunkX, chunkZ), System.nanoTime());
+            runtime.sent(WorldData.chunkKey(chunkX, chunkZ), System.nanoTime());
         }
+    }
+
+    /** Bound client delivery bookkeeping to the player's current view. */
+    public void forgetChunk(Player player, int chunkX, int chunkZ) {
+        RuntimeState runtime = runtimes.get(player.getUniqueId());
+        if (runtime == null) return;
+        long key = WorldData.chunkKey(chunkX, chunkZ);
+        runtime.forget(key);
+        runtime.pendingResends.remove(key);
+        runtime.heldChunks.remove(key);
+        runtime.heldColumns.remove(key);
+        if (runtime.initialColumns.remove(key) != null) runtime.initialQueue.remove(key);
     }
 
     public void onBlockChanged(World world, int x, int y, int z) {
@@ -416,7 +468,43 @@ public final class VisibilityService {
             return;
         }
         blockChangeCalls.increment();
-        dirtyBlocks.add(new DirtyBlock(world.getUID(), x, y, z));
+        DirtyBlock edit = new DirtyBlock(world.getUID(), x, y, z);
+        // Give the first edit of a burst a head start between server ticks.
+        // The normal queue still covers busy players and subsequent edits.
+        if (workers != null && dirtyBlocks.isEmpty()) {
+            WorldData data = worlds.world(edit.worldId());
+            if (data != null) {
+                double radius = config.visibility().revealRadius();
+                runtimes.forEach((id, runtime) -> startEdit(id, runtime, data, edit, radius * radius));
+            }
+        }
+        dirtyBlocks.add(edit);
+    }
+
+    private void startEdit(UUID id, RuntimeState runtime, WorldData data, DirtyBlock edit, double radiusSq) {
+        if (!edit.worldId().equals(runtime.editWorld)) return;
+        synchronized (runtime) {
+            if (!edit.worldId().equals(runtime.editWorld) || runtime.dirty || runtime.inFlight) return;
+            double dx = runtime.eyeX - (edit.x() + 0.5);
+            double dy = runtime.eyeY - (edit.y() + 0.5);
+            double dz = runtime.eyeZ - (edit.z() + 0.5);
+            if (dx * dx + dy * dy + dz * dz > radiusSq) return;
+            runtime.editWorld = null;
+            runtime.inFlight = true;
+            runtime.space.blockChanged(edit.x(), edit.y(), edit.z());
+            try {
+                // Use only the captured eye. Never extrapolate stale velocity
+                // or call Bukkit from the packet/compute thread.
+                submit(id, runtime.generation, data, runtime.space, null,
+                        runtime.eyeX, runtime.eyeY, runtime.eyeZ, runtime.yaw, runtime.pitch, 0, 0, 0);
+                runtime.earlyEdit = edit;
+                earlyEdits.increment();
+                dirtyComputes.increment();
+            } catch (java.util.concurrent.RejectedExecutionException stopped) {
+                runtime.inFlight = false;
+                runtime.dirty = true;
+            }
+        }
     }
 
     private void drainDirtyBlocks() {
@@ -433,6 +521,10 @@ public final class VisibilityService {
                 }
                 RuntimeState runtime = runtimes.get(player.getUniqueId());
                 if (runtime == null) {
+                    continue;
+                }
+                if (runtime.earlyEdit == block) {
+                    runtime.earlyEdit = null;
                     continue;
                 }
                 Location eye = player.getEyeLocation();
@@ -481,7 +573,8 @@ public final class VisibilityService {
                 break;
             }
         }
-        prepareResends();
+        drainInitial(online);
+        prepareResends(online);
     }
 
     /**
@@ -542,6 +635,7 @@ public final class VisibilityService {
         RuntimeState runtime = runtimes.computeIfAbsent(player.getUniqueId(), id -> new RuntimeState());
         sampleVelocity(player, runtime);
         Location eye = player.getEyeLocation();
+        if (runtime.inFlight) return;
         boolean dirty = runtime.dirty;
         boolean due = dirty || runtime.spaceIncomplete
                 || tick - runtime.lastComputeTick >= config.updateIntervalTicks();
@@ -550,10 +644,11 @@ public final class VisibilityService {
             double dx = eye.getX() - runtime.eyeX;
             double dy = eye.getY() - runtime.eyeY;
             double dz = eye.getZ() - runtime.eyeZ;
-            movedEnough = Math.sqrt(dx * dx + dy * dy + dz * dz) >= config.movementThreshold();
+            double threshold = config.movementThreshold();
+            movedEnough = dx * dx + dy * dy + dz * dz >= threshold * threshold;
             due = movedEnough;
         }
-        if (!due || runtime.inFlight) {
+        if (!due || !runtime.takeForTick()) {
             return;
         }
         if (dirty) {
@@ -570,6 +665,9 @@ public final class VisibilityService {
         if (data == null) {
             return;
         }
+        // Consume before dispatch. Edits arriving during a worker pass must
+        // survive its publication, even when the observer stands still.
+        runtime.dirty = false;
         UUID playerId = player.getUniqueId();
         UUID worldId = world.getUID();
         long generation = runtime.generation;
@@ -591,6 +689,7 @@ public final class VisibilityService {
                     return;
                 }
                 if (!sharedCache.tryBegin(worldId, terrainVersion, eyeX, eyeY, eyeZ)) {
+                    runtime.dirty = true;
                     // Another player is already computing this eye cell; retry
                     // on a later tick and take that cache hit.
                     return;
@@ -610,18 +709,19 @@ public final class VisibilityService {
             }
         }
         final SpaceVisibility.State passSpace = space;
-        SpaceVisibility.State lookAheadSpace = lookAheadEngine == null ? null : runtime.lookAheadSpace;
-        if (lookAheadEngine != null && lookAheadSpace == null) {
-            lookAheadSpace = new SpaceVisibility.State();
+        LookAheadPass lookAheadSpace = lookAheadEngine == null ? null : runtime.lookAheadSpace;
+        if (lookAheadEngine != null && lookAheadSpace == null && (velX != 0 || velY != 0 || velZ != 0)) {
+            lookAheadSpace = new LookAheadPass();
             runtime.lookAheadSpace = lookAheadSpace;
         }
-        final SpaceVisibility.State passLookAhead = lookAheadSpace;
+        final LookAheadPass passLookAhead = lookAheadSpace;
         if (workers == null) {
             Computed computed;
             try {
                 computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ, yaw, pitch,
                         velX, velY, velZ, System.nanoTime() + 80_000_000L);
             } catch (RuntimeException | Error error) {
+                runtime.dirty = true;
                 releaseClaim(runtime);
                 throw error;
             }
@@ -630,27 +730,35 @@ public final class VisibilityService {
         }
         runtime.inFlight = true;
         try {
-            workers.execute(() -> {
-                // Start the budget when the worker actually runs. A queued task
-                // whose main-thread deadline already expired used to abort with
-                // zero rays and publish an empty (all-stone) snapshot.
-                long workerDeadline = System.nanoTime() + 80_000_000L;
-                Computed computed;
-                try {
-                    computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ,
-                            yaw, pitch, velX, velY, velZ, workerDeadline);
-                } catch (Throwable error) {
-                    computed = new Computed(playerId, generation, Map.of(),
-                            PlayerVisibility.prepare(Map.of()), new long[0], false,
-                            eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error, false, false, false);
-                }
-                completed.add(computed);
-            });
+            submit(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ,
+                    yaw, pitch, velX, velY, velZ);
         } catch (RuntimeException error) {
             runtime.inFlight = false;
+            runtime.dirty = true;
             releaseClaim(runtime);
             throw error;
         }
+    }
+
+    private void submit(UUID playerId, long generation, WorldData data, SpaceVisibility.State passSpace,
+                        LookAheadPass passLookAhead, double eyeX, double eyeY, double eyeZ,
+                        float yaw, float pitch, double velX, double velY, double velZ) {
+        workers.execute(() -> {
+            // Start the budget when the worker actually runs. A queued task
+            // whose main-thread deadline already expired used to abort with
+            // zero rays and publish an empty (all-stone) snapshot.
+            long workerDeadline = System.nanoTime() + 80_000_000L;
+            Computed computed;
+            try {
+                computed = compute(playerId, generation, data, passSpace, passLookAhead, eyeX, eyeY, eyeZ,
+                        yaw, pitch, velX, velY, velZ, workerDeadline);
+            } catch (Throwable error) {
+                computed = new Computed(playerId, generation, Map.of(),
+                        PlayerVisibility.prepare(Map.of()), new long[0], false,
+                        eyeX, eyeY, eyeZ, yaw, pitch, 0L, false, error, false, false, false);
+            }
+            completed.add(computed);
+        });
     }
 
     private void releaseClaim(RuntimeState runtime) {
@@ -703,7 +811,7 @@ public final class VisibilityService {
     }
 
     private Computed compute(UUID playerId, long generation, WorldData data, SpaceVisibility.State space,
-                             SpaceVisibility.State lookAheadSpace, double eyeX, double eyeY, double eyeZ,
+                             LookAheadPass lookAheadSpace, double eyeX, double eyeY, double eyeZ,
                              float yaw, float pitch, double velX, double velY, double velZ, long deadline) {
         long start = System.nanoTime();
         long terrainVersion = data.visibilityVersion();
@@ -736,7 +844,7 @@ public final class VisibilityService {
      * rather than delaying the normal publish.
      */
     private SpaceVisibility.Result mergeLookAhead(WorldData data, SpaceVisibility.State space,
-                                                  SpaceVisibility.State lookAheadSpace,
+                                                  LookAheadPass lookAheadSpace,
                                                   SpaceVisibility.Result base,
                                                   double eyeX, double eyeY, double eyeZ,
                                                   double velX, double velY, double velZ) {
@@ -749,9 +857,19 @@ public final class VisibilityService {
         if (predicted == null) {
             return base;
         }
+        // An empty prediction in an already explored room may skip one
+        // repeat in the same voxel. Never suppress the real-eye pass.
+        long revision = data.visibilityVersion();
+        MovementLookAhead.Eye last = lookAheadSpace.emptyEye;
+        lookAheadSpace.emptyEye = null;
+        if (last != null && revision == lookAheadSpace.terrainVersion
+                && base.changedSections().length == 0 && last.sameCell(predicted)) {
+            lookAheadSkipped.increment();
+            return base;
+        }
         long lookStart = System.nanoTime();
-        lookAheadSpace.clear();
-        SpaceVisibility.Result ahead = lookAheadEngine.computeSpace(data, lookAheadSpace,
+        lookAheadSpace.scratch.clear();
+        SpaceVisibility.Result ahead = lookAheadEngine.computeSpace(data, lookAheadSpace.scratch,
                 predicted.x(), predicted.y(), predicted.z(), config.movementThreshold(),
                 lookStart + LOOK_AHEAD_BUDGET_NANOS, config.maxCachedSections());
         lookAheadRuns.increment();
@@ -762,27 +880,11 @@ public final class VisibilityService {
         SpaceVisibility.Result merged = SpaceVisibility.mergeMedia(space, base, ahead.masks());
         if (merged != base) {
             lookAheadMerges.increment();
+        } else if (data.visibilityVersion() == revision) {
+            lookAheadSpace.emptyEye = predicted;
+            lookAheadSpace.terrainVersion = revision;
         }
         return merged;
-    }
-
-    private static Map<Long, long[]> merge(Map<Long, long[]> base, Map<Long, long[]> extra) {
-        if (extra.isEmpty()) {
-            return base;
-        }
-        Map<Long, long[]> result = new HashMap<>(base);
-        for (Map.Entry<Long, long[]> entry : extra.entrySet()) {
-            long[] existing = result.get(entry.getKey());
-            if (existing == null) {
-                result.put(entry.getKey(), entry.getValue());
-            } else {
-                long[] add = entry.getValue();
-                for (int i = 0; i < existing.length; i++) {
-                    existing[i] |= add[i];
-                }
-            }
-        }
-        return result;
     }
 
     private void drainCompleted() {
@@ -807,6 +909,7 @@ public final class VisibilityService {
         }
         runtime.inFlight = false;
         if (computed.error() != null) {
+            runtime.dirty = true;
             releaseClaim(runtime);
             plugin.getLogger().log(Level.WARNING, "Visibility compute failed for " + computed.playerId(),
                     computed.error());
@@ -864,7 +967,6 @@ public final class VisibilityService {
         runtime.previousEyeX = computed.eyeX();
         runtime.previousEyeY = computed.eyeY();
         runtime.previousEyeZ = computed.eyeZ();
-        runtime.dirty = false;
         if (runtime.joining) {
             runtime.pendingChanged.clear();
             // A completed BFS pass is enough to mask the held columns even if
@@ -888,6 +990,9 @@ public final class VisibilityService {
             changed = all;
         }
         enqueueResends(runtime, previous, previousEyeX, previousEyeY, previousEyeZ, merged, changed, player);
+        if (!runtime.spaceIncomplete && runtime.space != null && !runtime.dirty) {
+            runtime.editWorld = player.getWorld().getUID();
+        }
     }
 
     /**
@@ -907,7 +1012,8 @@ public final class VisibilityService {
         runtime.heldColumns.clear();
         int pcx = player.getLocation().getBlockX() >> 4;
         int pcz = player.getLocation().getBlockZ() >> 4;
-        runtime.initialQueue.sort((a, b) -> Integer.compare(distanceSq(a, pcx, pcz), distanceSq(b, pcx, pcz)));
+        // Pop the nearest column from the tail without shifting the remaining list.
+        runtime.initialQueue.sort((a, b) -> Integer.compare(distanceSq(b, pcx, pcz), distanceSq(a, pcx, pcz)));
     }
 
     private void enqueueResends(RuntimeState runtime, Map<Long, long[]> previous,
@@ -957,11 +1063,7 @@ public final class VisibilityService {
      * Only quick bookkeeping runs on the main thread; masking and packet
      * encoding happen off-thread and in order.
      */
-    private void prepareResends() {
-        if (resendBudget <= 0) {
-            return;
-        }
-        drainInitial();
+    private void prepareResends(List<Player> online) {
         if (resendBudget <= 0) {
             return;
         }
@@ -969,7 +1071,6 @@ public final class VisibilityService {
         // per-tick budget; otherwise one moving player's backlog can consume
         // every resend slot and leave other players' ore/visibility updates
         // queued forever.
-        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
         int playerCount = online.size();
         int playerStart = playerCount == 0 ? 0 : Math.floorMod(resendCursor++, playerCount);
         for (int pi = 0; pi < playerCount; pi++) {
@@ -992,8 +1093,6 @@ public final class VisibilityService {
                 runtime.cachedTargetEpoch = visibilityEpoch;
             }
             PlayerVisibility targetView = runtime.cachedTargetView;
-            int pcx = player.getLocation().getBlockX() >> 4;
-            int pcz = player.getLocation().getBlockZ() >> 4;
             long now = System.nanoTime();
             Iterator<Map.Entry<Long, PendingBase>> iterator = runtime.pendingResends.entrySet().iterator();
             while (iterator.hasNext()) {
@@ -1002,16 +1101,19 @@ public final class VisibilityService {
                 }
                 Map.Entry<Long, PendingBase> entry = iterator.next();
                 long key = entry.getKey();
-                long sentAt = runtime.sentChunks.get(key);
+                int cx = (int) (key >> 32);
+                int cz = (int) key;
+                // Paper owns the real per-player send radius and chunk shape.
+                // A later initial column will already use the latest mask.
+                if (!player.isChunkSent(org.bukkit.Chunk.getChunkKey(cx, cz))) {
+                    iterator.remove();
+                    continue;
+                }
+                long sentAt = runtime.sentAt(key);
                 if (sentAt == Long.MIN_VALUE || now - sentAt < 20_000_000L) {
                     // The initial column has not been written yet (or was
                     // written a moment ago). Wait; otherwise an update could
                     // arrive before the packet it is meant to correct.
-                    continue;
-                }
-                int cx = (int) (key >> 32);
-                int cz = (int) key;
-                if (Math.abs(cx - pcx) > 16 || Math.abs(cz - pcz) > 16) {
                     continue;
                 }
                 PendingBase base = entry.getValue();
@@ -1041,9 +1143,8 @@ public final class VisibilityService {
     }
 
     /** Sends held initial columns as fast as the resend worker drains them, nearest first. */
-    private void drainInitial() {
+    private void drainInitial(List<Player> online) {
         int initialBudget = INITIAL_CHUNKS_PER_TICK;
-        List<Player> online = new ArrayList<>(Bukkit.getOnlinePlayers());
         int playerCount = online.size();
         int playerStart = playerCount == 0 ? 0 : Math.floorMod(initialCursor++, playerCount);
         for (int pi = 0; pi < playerCount; pi++) {
@@ -1062,12 +1163,9 @@ public final class VisibilityService {
             World world = player.getWorld();
             UUID playerId = player.getUniqueId();
             UUID worldId = world.getUID();
-            long generation = runtime.generation;
             long now = System.nanoTime();
-            java.util.Iterator<Long> iterator = runtime.initialQueue.iterator();
-            while (iterator.hasNext() && initialBudget > 0 && queuedResends.get() < MAX_QUEUED_RESENDS) {
-                long key = iterator.next();
-                iterator.remove();
+            while (!runtime.initialQueue.isEmpty() && initialBudget > 0 && queuedResends.get() < MAX_QUEUED_RESENDS) {
+                long key = runtime.initialQueue.removeLast();
                 int cx = (int) (key >> 32);
                 int cz = (int) key;
                 // Keep the column captured when the packet was held: a chunk
@@ -1080,20 +1178,23 @@ public final class VisibilityService {
                     resendSkippedMissingColumn.increment();
                     continue;
                 }
-                runtime.sentChunks.put(key, now);
+                runtime.sent(key, now);
                 initialBudget--;
                 queuedResends.incrementAndGet();
-                resendWorker.execute(() -> sendInitial(playerId, generation, worldId, user, cached, cx, cz));
+                resendWorker.execute(() -> sendInitial(playerId, now, worldId, user, cached, cx, cz));
             }
         }
     }
 
-    private void sendInitial(UUID playerId, long generation, UUID worldId,
+    private void sendInitial(UUID playerId, long sentAt, UUID worldId,
                              com.github.retrooper.packetevents.protocol.player.User user,
                              WorldCache.CachedColumn cached, int chunkX, int chunkZ) {
         try {
             RuntimeState runtime = runtimes.get(playerId);
-            if (runtime == null || runtime.generation != generation) {
+            // The column's send timestamp survives a same-world teleport.
+            // A reload, unload, new session or replacement packet invalidates it.
+            long key = WorldData.chunkKey(chunkX, chunkZ);
+            if (runtime == null || runtime.sentAt(key) != sentAt) {
                 return;
             }
             Player player = Bukkit.getPlayer(playerId);
@@ -1297,13 +1398,14 @@ public final class VisibilityService {
 
     public String computeReasons() {
         return "dirty=" + dirtyComputes.sum() + " moved=" + movedComputes.sum()
-                + " blockCalls=" + blockChangeCalls.sum() + " scheduled=" + scheduledChunks.sum();
+                + " blockCalls=" + blockChangeCalls.sum() + " scheduled=" + scheduledChunks.sum()
+                + " earlyEdits=" + earlyEdits.sum();
     }
 
     public String lookAheadStats() {
         long runs = lookAheadRuns.sum();
         double avg = runs == 0 ? 0.0 : lookAheadNanos.sum() / 1_000_000.0 / runs;
-        return "runs=" + runs + " merges=" + lookAheadMerges.sum()
+        return "runs=" + runs + " merges=" + lookAheadMerges.sum() + " skipped=" + lookAheadSkipped.sum()
                 + " avg=" + String.format("%.3f", avg) + "ms";
     }
 

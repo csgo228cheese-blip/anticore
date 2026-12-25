@@ -27,6 +27,20 @@ class SpaceVisibilityTest {
         final java.util.function.IntBinaryOperator surfaceFn;
         final byte[] cells;
         final Set<Long> unloaded = new HashSet<>();
+        boolean bounded;
+
+        @Override
+        public Probe probe() {
+            Probe delegate = VoxelWorld.super.probe();
+            if (!bounded) return delegate;
+            return new Probe() {
+                public int flags(int x, int y, int z) { return delegate.flags(x, y, z); }
+                public boolean occluding(int x, int y, int z) { return delegate.occluding(x, y, z); }
+                public int surfaceY(int x, int z) { return delegate.surfaceY(x, z); }
+                public boolean loaded(int x, int z) { return delegate.loaded(x, z); }
+                public int chunkCeiling(int x, int z) { return surfaceY(x, z); }
+            };
+        }
 
         GridWorld(int sizeX, int sizeY, int sizeZ, int surfaceY) {
             this(sizeX, sizeY, sizeZ, surfaceY, (x, z) -> surfaceY);
@@ -637,5 +651,35 @@ class SpaceVisibilityTest {
         assertFalse(visibility.isVisible(16, 20, 16), "above-surface air is never marked");
         assertTrue(visibility.isVisible(16, 10, 16), "underground volume seeded through rays");
         assertTrue(visibility.isVisible(5, 5, 5), "far underground cell filled between ray seeds");
+    }
+
+    @Test
+    void terrainBoundPreservesCrossChunkCliffsAndFloorFaces() {
+        var world = new GridWorld(48, 32, 48, 25, (x,z) -> x < 16 || x >= 32 || z < 16 || z >= 32 ? 25 : 8);
+        for (int x = 0; x < 48; x++) {
+            for (int z = 0; z < 48; z++) {
+                for (int y = 0; y <= world.surfaceY(x,z); y++) world.solid(x,y,z);
+            }
+        }
+        double[] rays = RayDirections.fibonacci(2048);
+        var original = runToCompletion(world, new SpaceVisibility.State(), 22.5, 11.6, 25.5, rays, 2048);
+        world.bounded = true;
+        var fast = runToCompletion(world, new SpaceVisibility.State(), 22.5, 11.6, 25.5, rays, 2048);
+        assertFalse(original.masks().isEmpty());
+        assertEquals(original.masks().keySet(), fast.masks().keySet());
+        original.masks().forEach((key, mask) ->
+                org.junit.jupiter.api.Assertions.assertArrayEquals(mask, fast.masks().get(key)));
+    }
+
+    @Test
+    void rewalkingAnUnchangedRoomKeepsSnapshotArrays() {
+        GridWorld world = new GridWorld(12, 6, 12, 5);
+        var state = new SpaceVisibility.State();
+        var first = runToCompletion(world, state, 3.5, 2.5, 3.5, null, 0);
+        var second = runToCompletion(world, state, 7.5, 2.5, 3.5, null, 0);
+        assertFalse(first.masks().isEmpty());
+        assertEquals(0, second.changedSections().length);
+        first.masks().forEach((key, mask) ->
+                org.junit.jupiter.api.Assertions.assertSame(mask, second.masks().get(key)));
     }
 }

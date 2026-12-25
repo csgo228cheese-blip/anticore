@@ -2,6 +2,7 @@ package dev.serverdev.vision.anticore.listener;
 
 import dev.serverdev.vision.anticore.AntiCorePlugin;
 import dev.serverdev.vision.anticore.world.PlayerBuildStore;
+import io.papermc.paper.event.packet.PlayerChunkUnloadEvent;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.block.Block;
@@ -270,6 +271,11 @@ public final class SessionListener implements Listener {
         if (label.equals("setblock") || label.equals("fill") || label.equals("clone") || label.equals("place")) {
             plugin.getServer().getGlobalRegionScheduler().execute(plugin, () -> plugin.worlds().markAllStale(world));
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerChunkUnload(PlayerChunkUnloadEvent event) {
+        plugin.visibility().forgetChunk(event.getPlayer(), event.getChunk().getX(), event.getChunk().getZ());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)

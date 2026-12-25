@@ -40,6 +40,11 @@ public interface VoxelWorld {
         int surfaceY(int x, int z);
 
         boolean loaded(int x, int z);
+
+        /** Upper bound on landscape Y within this 16x16 chunk. */
+        default int chunkCeiling(int x, int z) {
+            return Integer.MAX_VALUE;
+        }
     }
 
     default Probe probe() {

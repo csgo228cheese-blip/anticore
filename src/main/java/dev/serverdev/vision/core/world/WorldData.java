@@ -231,6 +231,12 @@ public final class WorldData implements VoxelWorld {
 
     /** Caches the last chunk section so a DDA step is a few array reads. */
     private final class CachedProbe implements Probe {
+        // A DDA/BFS crosses the same chunk borders repeatedly. Retain the
+        // small neighbourhood only for this probe, including negative hits.
+        private final long[] keys = new long[16];
+        private final ChunkData[] nearby = new ChunkData[16];
+        private int valid;
+        private long version = chunksVersion;
         private long chunkKey = Long.MIN_VALUE;
         private ChunkData chunk;
         private int sectionIndex = Integer.MIN_VALUE;
@@ -240,9 +246,21 @@ public final class WorldData implements VoxelWorld {
         private long[] liquid;
 
         private boolean locateChunk(int x, int z) {
-            long key = chunkKey(x >> 4, z >> 4);
-            if (key != chunkKey) {
-                chunk = chunkAt(x, z);
+            int cx = x >> 4, cz = z >> 4;
+            long key = chunkKey(cx, cz);
+            long current = chunksVersion;
+            if (current != version) {
+                version = current;
+                valid = 0;
+            }
+            if (key != chunkKey || valid == 0) {
+                int slot = (cx & 3) | ((cz & 3) << 2);
+                if ((valid & (1 << slot)) == 0 || keys[slot] != key) {
+                    nearby[slot] = chunks.get(key);
+                    keys[slot] = key;
+                    valid |= 1 << slot;
+                }
+                chunk = nearby[slot];
                 chunkKey = key;
                 sectionIndex = Integer.MIN_VALUE;
                 section = null;
@@ -256,6 +274,11 @@ public final class WorldData implements VoxelWorld {
                 return minHeight - 1;
             }
             return chunk.surfaceY(x & 15, z & 15);
+        }
+
+        @Override
+        public int chunkCeiling(int x, int z) {
+            return locateChunk(x, z) ? chunk.maxSurfaceY() : Integer.MAX_VALUE;
         }
 
         @Override

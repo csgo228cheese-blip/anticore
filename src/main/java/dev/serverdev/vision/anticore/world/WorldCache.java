@@ -36,7 +36,7 @@ public final class WorldCache {
     private final java.util.concurrent.atomic.LongAdder evictedChunks = new java.util.concurrent.atomic.LongAdder();
     private final int fallbackFillState;
     private final Map<UUID, WorldData> worlds = new ConcurrentHashMap<>();
-    private final Map<UUID, Map<Long, CachedColumn>> columns = new ConcurrentHashMap<>();
+    private final Map<UUID, ColumnStore> columns = new ConcurrentHashMap<>();
     private final Map<UUID, java.util.Set<Long>> stale = new ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentLinkedQueue<RefreshRequest> refreshes =
             new java.util.concurrent.ConcurrentLinkedQueue<>();
@@ -74,9 +74,9 @@ public final class WorldCache {
     public CachedColumn cacheColumn(World world, Column column, LightData light) {
         WorldData data = world(world);
         long key = WorldData.chunkKey(column.getX(), column.getZ());
-        Map<Long, CachedColumn> worldColumns = columns.computeIfAbsent(world.getUID(),
-                id -> new ConcurrentHashMap<>());
-        CachedColumn existing = worldColumns.get(key);
+        ColumnStore worldColumns = columns.computeIfAbsent(world.getUID(),
+                id -> new ColumnStore());
+        CachedColumn existing = worldColumns.byKey.get(key);
         boolean staleChunk = isStale(world, key);
         if (!staleChunk && existing != null && sameHeightmaps(existing.column(), column)) {
             // The same chunk is sent to every player in view. Reusing the parsed
@@ -86,16 +86,23 @@ public final class WorldCache {
         }
         clearStale(world, key);
         // Share the column's BaseChunk[] array: ChunkData#applyBlockChange may need to
-// replace a null (empty) section, and the cached real column must see that
-// replacement too. Section objects themselves are mutated in place.
+        // replace a null (empty) section, and the cached real column must see that
+        // replacement too. Section objects themselves are mutated in place.
         ChunkData created = new ChunkData(column.getX(), column.getZ(), data.minSectionY(), data.sectionCount(),
                 column.getChunks(), classifier, data.defaultFillStateId(),
                 data.transparencyForChunk(column.getX(), column.getZ()));
-        data.putChunk(created);
+        CachedColumn cached;
+        synchronized (worldColumns) {
+            data.putChunk(created);
+            cached = new CachedColumn(column, light, created, System.currentTimeMillis());
+            Long victim = worldColumns.put(key, cached, MAX_CHUNKS_PER_WORLD, MIN_EVICT_AGE_MILLIS);
+            if (victim != null) {
+                data.removeChunk((int) (victim >> 32), victim.intValue());
+                clearStale(world, victim);
+                evictedChunks.increment();
+            }
+        }
         enqueueChanged(world, data.reclassifyFloatingAround(created.chunkX(), created.chunkZ()), created);
-        CachedColumn cached = new CachedColumn(column, light, created, System.currentTimeMillis());
-        worldColumns.put(key, cached);
-        trim(world, worldColumns);
         return cached;
     }
 
@@ -172,11 +179,11 @@ public final class WorldCache {
     }
 
     public CachedColumn cachedColumn(World world, int chunkX, int chunkZ) {
-        Map<Long, CachedColumn> worldColumns = columns.get(world.getUID());
+        ColumnStore worldColumns = columns.get(world.getUID());
         if (worldColumns == null) {
             return null;
         }
-        return worldColumns.get(WorldData.chunkKey(chunkX, chunkZ));
+        return worldColumns.byKey.get(WorldData.chunkKey(chunkX, chunkZ));
     }
 
     public dev.serverdev.vision.core.world.ChunkData.BlockUpdate applyBlockChange(World world, int x, int y, int z, int stateId) {
@@ -206,12 +213,19 @@ public final class WorldCache {
     }
 
     public void markAllStale(World world) {
-        Map<Long, CachedColumn> worldColumns = columns.get(world.getUID());
-        if (worldColumns == null || worldColumns.isEmpty()) {
+        ColumnStore worldColumns = columns.get(world.getUID());
+        if (worldColumns == null || worldColumns.byKey.isEmpty()) {
+            return;
+        }
+        if (world.getPlayers().isEmpty()) {
+            // Console fills in an empty world produce no packet updates.
+            // A new viewer must not seed a pass from old columns before
+            // their replacement packets arrive.
+            removeWorld(world);
             return;
         }
         java.util.Set<Long> set = stale.computeIfAbsent(world.getUID(), id -> ConcurrentHashMap.newKeySet());
-        set.addAll(worldColumns.keySet());
+        set.addAll(worldColumns.byKey.keySet());
     }
 
     private boolean isStale(World world, long key) {
@@ -228,17 +242,20 @@ public final class WorldCache {
 
     public void removeChunk(World world, int chunkX, int chunkZ) {
         WorldData data = worlds.get(world.getUID());
-        if (data != null) {
-            // Do NOT reclassify the 3x3 neighbourhood here. The open-gap rays
-            // skip missing chunks and the remaining chunks' cached gaps are
-            // still valid; when the chunk returns, putChunk reclassifies its
-            // neighbourhood. Recomputing every neighbour on unload was the
-            // largest main-thread hotspot during mass chunk unloads.
-            data.removeChunk(chunkX, chunkZ);
+        ColumnStore worldColumns = columns.get(world.getUID());
+        if (worldColumns == null) {
+            if (data != null) {
+                data.removeChunk(chunkX, chunkZ);
+            }
+            return;
         }
-        Map<Long, CachedColumn> worldColumns = columns.get(world.getUID());
-        if (worldColumns != null) {
+        // Keep terrain and both column indexes consistent with concurrent packet
+        // writes. The next load will reclassify the neighbourhood.
+        synchronized (worldColumns) {
             long key = WorldData.chunkKey(chunkX, chunkZ);
+            if (data != null) {
+                data.removeChunk(chunkX, chunkZ);
+            }
             worldColumns.remove(key);
             clearStale(world, key);
         }
@@ -247,6 +264,7 @@ public final class WorldCache {
     public void removeWorld(World world) {
         worlds.remove(world.getUID());
         columns.remove(world.getUID());
+        stale.remove(world.getUID());
     }
 
     public void clear() {
@@ -258,30 +276,35 @@ public final class WorldCache {
         floatingDirtyQueue.clear();
     }
 
-    private void trim(World world, Map<Long, CachedColumn> worldColumns) {
-        if (worldColumns.size() <= MAX_CHUNKS_PER_WORLD) {
-            return;
-        }
-        long now = System.currentTimeMillis();
-        Map.Entry<Long, CachedColumn> oldest = null;
-        for (Map.Entry<Long, CachedColumn> entry : worldColumns.entrySet()) {
-            if (now - entry.getValue().cachedAt() < MIN_EVICT_AGE_MILLIS) {
-                continue;
+    // Packet reads stay concurrent. Writers hold the store lock across both
+    // indexes and WorldData mutations. A replacement gets a fresh age, while
+    // a cache hit keeps its original age. No full scan at the soft limit.
+    static final class ColumnStore {
+        private final ConcurrentHashMap<Long, CachedColumn> byKey = new ConcurrentHashMap<>();
+        private final java.util.LinkedHashMap<Long, CachedColumn> byAge = new java.util.LinkedHashMap<>();
+
+        Long put(Long key, CachedColumn value, int limit, long minAge) {
+            byKey.put(key, value);
+            byAge.putLast(key, value);
+            if (byAge.size() <= limit) {
+                return null;
             }
-            if (oldest == null || entry.getValue().cachedAt() < oldest.getValue().cachedAt()) {
-                oldest = entry;
+            var oldest = byAge.firstEntry();
+            if (value.cachedAt() - oldest.getValue().cachedAt() < minAge) {
+                return null;
             }
+            remove(oldest.getKey());
+            return oldest.getKey();
         }
-        if (oldest == null) {
-            return;
+
+        void remove(Long key) {
+            byKey.remove(key);
+            byAge.remove(key);
         }
-        long key = oldest.getKey();
-        worldColumns.remove(key);
-        WorldData data = worlds.get(world.getUID());
-        if (data != null) {
-            data.removeChunk((int) (key >> 32), (int) key);
+
+        int size() {
+            return byKey.size();
         }
-        evictedChunks.increment();
     }
 
     public int maxChunksPerWorld() {
@@ -294,7 +317,7 @@ public final class WorldCache {
 
     public int cachedChunks() {
         int total = 0;
-        for (Map<Long, CachedColumn> map : columns.values()) {
+        for (ColumnStore map : columns.values()) {
             total += map.size();
         }
         return total;

@@ -36,4 +36,18 @@ class SurfaceAndSphereTest {
         assertFalse(BlockClassifier.isTreeName("water"));
         assertFalse(BlockClassifier.isTreeName("stone"));
     }
+
+    @Test
+    void probeInvalidatesNegativeAndPositiveHitsAcrossChunkChanges() {
+        WorldData world = new WorldData(java.util.UUID.randomUUID(), "test", 0, 16, null, 0);
+        VoxelWorld.Probe probe = world.probe();
+        assertFalse(probe.loaded(-1, -1));
+        world.putChunk(new ChunkData(-1, -1, 0, 1,
+                new com.github.retrooper.packetevents.protocol.world.chunk.BaseChunk[1], null, 0));
+        assertTrue(probe.loaded(-1, -1));
+        assertFalse(probe.loaded(63, 63)); // maps to the same slot
+        assertTrue(probe.loaded(-1, -1));
+        world.removeChunk(-1, -1);
+        assertFalse(probe.loaded(-1, -1));
+    }
 }

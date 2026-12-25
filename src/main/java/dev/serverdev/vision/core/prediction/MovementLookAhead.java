@@ -16,10 +16,13 @@ import dev.serverdev.vision.core.world.VoxelWorld;
  */
 public final class MovementLookAhead {
     private static final double MIN_DISTANCE = 0.25;
-    private static final double[] FRACTIONS = {1.0, 0.75, 0.5, 0.25};
 
     /** Extrapolated eye position and the distance from the real eye. */
     public record Eye(double x, double y, double z, double distance) {
+        public boolean sameCell(Eye other) {
+            return Math.floor(x) == Math.floor(other.x) && Math.floor(y) == Math.floor(other.y)
+                    && Math.floor(z) == Math.floor(other.z);
+        }
     }
 
     private MovementLookAhead() {
@@ -41,43 +44,30 @@ public final class MovementLookAhead {
         if (!Double.isFinite(length) || length < MIN_DISTANCE) {
             return null;
         }
-        double scale = Math.min(1.0, maxBlocks / length);
-        for (double fraction : FRACTIONS) {
-            double factor = scale * fraction;
-            double fx = eyeX + dx * factor;
-            double fy = eyeY + dy * factor;
-            double fz = eyeZ + dz * factor;
-            if (!Double.isFinite(fx) || !Double.isFinite(fy) || !Double.isFinite(fz)) {
-                continue;
-            }
-            int bx = (int) Math.floor(fx);
-            int by = (int) Math.floor(fy);
-            int bz = (int) Math.floor(fz);
-            if (by < world.minHeight() || by >= world.maxHeight()) {
-                continue;
-            }
-            if (!world.isChunkLoaded(bx, bz)) {
-                continue;
-            }
-            if ((world.flags(bx, by, bz) & BlockFlags.OCCLUDING) != 0) {
-                continue;
-            }
-            if (!pathClear(world, eyeX, eyeY, eyeZ, fx, fy, fz)) {
-                continue;
-            }
-            return new Eye(fx, fy, fz, length * factor);
+        double distance = Math.min(maxBlocks, length);
+        double scale = distance / length;
+        double tx = eyeX + dx * scale, ty = eyeY + dy * scale, tz = eyeZ + dz * scale;
+        if (!Double.isFinite(tx) || !Double.isFinite(ty) || !Double.isFinite(tz)) {
+            return null;
         }
-        return null;
+        double barrier = firstBarrier(world, eyeX, eyeY, eyeZ, tx, ty, tz);
+        if (barrier > 1.0) {
+            return new Eye(tx, ty, tz, distance);
+        }
+        // Keep the old minimum useful fraction, but use the actual free
+        // distance before a bend. Leave half a block of clearance where
+        // possible, retaining the last safe quarter-step for short paths.
+        if (barrier <= 0.25) return null;
+        double quarter = barrier > 0.75 ? 0.75 : barrier > 0.5 ? 0.5 : 0.25;
+        double free = Math.max(quarter * distance, barrier * distance - 0.5);
+        if (free < MIN_DISTANCE) return null;
+        double factor = free / length;
+        return new Eye(eyeX + dx * factor, eyeY + dy * factor, eyeZ + dz * factor, free);
     }
 
-    /**
-     * Walks the straight segment from the real eye to the candidate and
-     * rejects it when any traversed cell is occluding or unloaded. Without
-     * this check, running toward a wall would extrapolate through the wall
-     * into an open room the player can never reach at that velocity.
-     */
-    private static boolean pathClear(VoxelWorld world, double ox, double oy, double oz,
-                                     double tx, double ty, double tz) {
+    /** One voxel traversal. Returns entry fraction, or infinity for an open path. */
+    private static double firstBarrier(VoxelWorld world, double ox, double oy, double oz,
+                                       double tx, double ty, double tz) {
         double dx = tx - ox;
         double dy = ty - oy;
         double dz = tz - oz;
@@ -99,31 +89,31 @@ public final class MovementLookAhead {
                 : (stepY < 0 ? (y - oy) / dy : Double.POSITIVE_INFINITY);
         double tMaxZ = stepZ > 0 ? (z + 1 - oz) / dz
                 : (stepZ < 0 ? (z - oz) / dz : Double.POSITIVE_INFINITY);
+        if (blocked(world, x, y, z)) return 0.0;
         int steps = 0;
         while (x != targetX || y != targetY || z != targetZ) {
-            if (++steps > 4096) {
-                return false;
-            }
-            if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+            if (++steps > 4096) return 0.0;
+            // Do not step past a negative-direction endpoint on a voxel edge.
+            double next = Math.min(x == targetX ? Double.POSITIVE_INFINITY : tMaxX,
+                    Math.min(y == targetY ? Double.POSITIVE_INFINITY : tMaxY,
+                            z == targetZ ? Double.POSITIVE_INFINITY : tMaxZ));
+            if (x != targetX && next == tMaxX) {
                 x += stepX;
                 tMaxX += tDeltaX;
-            } else if (tMaxY <= tMaxZ) {
+            } else if (y != targetY && next == tMaxY) {
                 y += stepY;
                 tMaxY += tDeltaY;
             } else {
                 z += stepZ;
                 tMaxZ += tDeltaZ;
             }
-            if (y < world.minHeight() || y >= world.maxHeight()) {
-                return false;
-            }
-            if (!world.isChunkLoaded(x, z)) {
-                return false;
-            }
-            if ((world.flags(x, y, z) & BlockFlags.OCCLUDING) != 0) {
-                return false;
-            }
+            if (blocked(world, x, y, z)) return Math.min(1.0, next);
         }
-        return true;
+        return Double.POSITIVE_INFINITY;
+    }
+
+    private static boolean blocked(VoxelWorld world, int x, int y, int z) {
+        return y < world.minHeight() || y >= world.maxHeight() || !world.isChunkLoaded(x, z)
+                || (world.flags(x, y, z) & BlockFlags.OCCLUDING) != 0;
     }
 }

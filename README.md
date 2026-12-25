@@ -62,15 +62,17 @@ terrain cache, line-of-sight visibility or resend scheduler.
   actually visible from the eye (plus the normal one-cell skirt) are revealed. There is no
   connected-liquid-body flood and corner prediction never spreads through liquid, so entering a
   flooded mineshaft does not reveal the hidden water tunnel dozens of blocks ahead.
-* **Digging updates** - a real block edit forces a resend of the touched chunk(s), bypassing
-  `resend.min-changed-blocks`; a small dig changes too few visibility bits for the normal threshold and
-  would otherwise leave stale replacer blocks in front of the player. Layers receive old/new state and
-  surface in a `ChunkData.BlockUpdate`, so they invalidate only what actually changed.
-* **Look-ahead and prediction** - a bounded corner shell expands visible air through open cells
-  (default depth 20, eye radius 64, 24576 cells). In addition, the movement look-ahead pass
-  extrapolates the eye along sampled velocity (default 15 ticks, capped at 12 blocks), checks the
-  path for walls/unloaded chunks, and runs a second line-of-sight pass at that future eye. Its
-  cells are merged as media only, so they never seed normal passes or leak through walls.
+* **Digging updates** — edits that change occlusion trigger a visibility pass. The scheduler
+  consumes the dirty flag before dispatch so an edit received during an async pass triggers
+  another pass even for a stationary player. The mask arrays are copied only for changed bits.
+* **Look-ahead and prediction** — the corner shell starts at the boundary of the visible
+  volume (default depth 20, eye radius 64, 24576 cells). The normal walk already classifies
+  every neighbour in range. The extra seed scan runs only with a shorter custom ray range.
+  A single voxel walk clips the velocity estimate (15 ticks, at most 12 blocks) at the first
+  obstacle or unloaded cell. A blocked starting cell disables this estimate. A second
+  line-of-sight pass adds predicted media without seeding future passes. After a pass adds
+  no cells, the next prediction in the same voxel can be skipped once if the terrain
+  revision is unchanged. The actual eye still gets its normal visibility pass.
 * **Persistence** - sections stay revealed for the session by default (`persistence-ticks: -1`), so
   returning through a known tunnel never pops the fill back in.
 * **Shared visibility cache** - completed snapshots from a fresh single-eye pass are kept in a
@@ -93,10 +95,18 @@ terrain cache, line-of-sight visibility or resend scheduler.
 * **Fair per-player scheduling** - visibility scheduling, initial chunk sends and incremental resends
   rotate their starting player every tick, so one busy player cannot consume the whole per-tick
   budget and leave other players' visibility/ore resends queued.
-* **Resends** - when a visibility snapshot changes, affected chunks are queued, sorted by distance and
-  handed to a dedicated resend thread that masks and encodes them off the server thread. A resend is
-  only sent after the chunk's initial column has been written, so a late initial packet cannot
-  overwrite a fresher masked column.
+* **Resends** — initial columns are prioritised by distance. Incremental changes are coalesced
+  per chunk and encoded by a dedicated worker in submission order. The first edit in a burst
+  can start an idle worker between ticks using the last sampled eye position. Busy observers
+  keep their pending work. Publication and sends still use the normal tick budget.
+  Paper's per-player list of sent chunks replaces the old 16-chunk cutoff. Unloads retire
+  per-client state. A same-world teleport preserves outstanding initial packets for the
+  overlapping view. A replacement column supersedes an older queued send via its timestamp.
+  The status counters include early edit dispatches and skipped predictions.
+* **Large views** — rays above the terrain skip redundant surface probes while retaining
+  obstacle checks and checking adjacent chunks at borders. Each worker caches recent chunk
+  lookups until a column changes. A per-world insertion index avoids a full scan on overflow.
+  The 32,768-column target is soft because columns younger than 30 seconds are protected.
 * **Player-information hiding and decoys** - `EntityInfoService` owns the packet rewriting used by
   AntiESP. In `STRIPPED` mode equipment is cleared, effects removed, and metadata/attributes/status/
   damage/hurt packets are neutralised. Even for a fully visible player (`SPOOF`), equipment stack
@@ -118,10 +128,10 @@ terrain cache, line-of-sight visibility or resend scheduler.
 ## Build
 
 ```bash
-mvn clean package
+mvn clean install
 ```
 
-The plugin is written to `target/AntiCore-1.9.1.jar`.
+The plugin is written to `target/AntiCore-1.9.2.jar`.
 
 ```bash
 mvn test
@@ -130,12 +140,12 @@ mvn test
 ## Install
 
 1. Put `packetevents-spigot-2.15.1.jar` in `plugins/`.
-2. Put `AntiCore-1.9.1.jar` in `plugins/`.
+2. Put `AntiCore-1.9.2.jar` in `plugins/`.
 3. Add the consumer plugins (AntiFreecam, AntiESP, AntiXray) and restart.
 
 Consumers declare `AntiCore` as a required Paper plugin dependency with `join-classpath: true` and
-compile against this artifact (`provided` scope, published through JitPack as
-`com.github.csgo228cheese-blip:anticore:1.9.1`).
+compile against this artifact (`provided` scope, local Maven coordinates
+`com.github.csgo228cheese-blip:anticore:1.9.2`).
 
 ## Configuration
 
@@ -164,8 +174,8 @@ compile against this artifact (`provided` scope, published through JitPack as
 | `visibility.look-ahead.max-blocks` | `12.0` | Extrapolation distance cap |
 | `visibility.look-ahead.ray-count` | `512` | Seed rays when the extrapolated eye is above the surface or in a liquid |
 | `resend.max-chunks-per-tick` | `16` | Global resend budget |
-| `resend.min-changed-blocks` | `1` | Minimum changed blocks before a chunk is resent (direct digs force their chunk regardless) |
-| `resend.max-chunks-per-update` | `512` | Maximum chunks queued from one update |
+| `resend.min-changed-blocks` | `1` | Legacy setting. The incremental path sends even single-block changes |
+| `resend.max-chunks-per-update` | `512` | Legacy setting. The worker queue has a separate limit of 512 |
 | `raycast.strict` | `true` | Test the target's own block cell for partial occluders; only a hit at the exact sample endpoint is ignored |
 | `entity-info.spoof-visible` | `true` | Replace visible players' equipment counts/enchantments, health/absorption and spoofable attributes with deterministic decoys |
 | `landscape.transparent-blocks` | `[]` | Block names treated as transparent like water: rays pass through, they never define the landscape surface |

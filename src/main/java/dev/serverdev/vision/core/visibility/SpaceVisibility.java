@@ -478,7 +478,12 @@ public final class SpaceVisibility {
                     state.prediction.track(nx, ny, nz);
                 }
             }
-            state.prediction.seed(state.predictionTarget, x, y, z);
+            // Every in-range open neighbour was just marked core or skirt
+            // (including previously visited cells). Only a shorter custom ray
+            // range can leave a hidden neighbour inside the prediction radius.
+            if (rayDistance < state.prediction.settings().eyeRadius()) {
+                state.prediction.seed(state.predictionTarget, x, y, z);
+            }
             visits++;
         }
 
@@ -584,7 +589,18 @@ public final class SpaceVisibility {
                 }
                 return false;
             }
-            if (isHideable(probe, x, y, z)) {
+            // The ray still checks every voxel for actual obstructions (trees,
+            // overhangs, etc.). Above the terrain bound, only a downward face
+            // or a neighbour across a chunk edge can enter a visibility mask.
+            int ceiling = probe.chunkCeiling(x, z);
+            if (y > ceiling) {
+                if (y - 1 == ceiling) markFace(probe, state, x, y - 1, z, minY, maxY);
+                int lx = x & 15, lz = z & 15;
+                if (lx == 0) markFace(probe, state, x - 1, y, z, minY, maxY);
+                if (lx == 15) markFace(probe, state, x + 1, y, z, minY, maxY);
+                if (lz == 0) markFace(probe, state, x, y, z - 1, minY, maxY);
+                if (lz == 15) markFace(probe, state, x, y, z + 1, minY, maxY);
+            } else if (isHideable(probe, x, y, z)) {
                 // The breadth-first pass marks the faces around this cell.
                 enqueueSeed(probe, state, x, y, z, minY, maxY);
             } else {
@@ -764,6 +780,12 @@ public final class SpaceVisibility {
         }
     }
 
+    private static void markFace(VoxelWorld.Probe probe, State state, int x, int y, int z, int minY, int maxY) {
+        if (y >= minY && y < maxY && probe.occluding(x, y, z)) {
+            markVisible(probe, state, state.masks, x, y, z, minY, maxY);
+        }
+    }
+
     private static void markAdjacentFaces(VoxelWorld.Probe probe, State state,
                                           int x, int y, int z, int minY, int maxY) {
         for (int face = 0; face < 6; face++) {
@@ -914,16 +936,17 @@ public final class SpaceVisibility {
             if (masks == state.masks) {
                 state.sectionOrder.addLast(key);
             }
-        } else if (masks == state.masks && state.shared.contains(key)) {
-            // Copy-on-write: the published snapshot still references the old array.
-            mask = mask.clone();
-            masks.put(key, mask);
-            state.shared.remove(key);
         }
         int i = ((y & 15) << 8) | ((z & 15) << 4) | localX;
         int word = i >>> 6;
         long bit = 1L << (i & 63);
         if ((mask[word] & bit) == 0) {
+            // Rewalking a visible face is read-only. Copy only on the first new bit.
+            if (masks == state.masks && state.shared.contains(key)) {
+                mask = mask.clone();
+                masks.put(key, mask);
+                state.shared.remove(key);
+            }
             mask[word] |= bit;
             if (masks == state.masks && state.dirtySections.add(key)) {
                 state.dirtyList.addLast(key);
